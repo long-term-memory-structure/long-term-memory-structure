@@ -969,8 +969,8 @@ test('records (S376, CS): a write to stdout that fails after one line was writte
   assert.equal(r.status, 1, r.stderr);
   assert.equal(lines(r.stdout).length, 1, 'the header was written, and nothing after it');
   assert.match(r.stderr, /^ltms records: '.*': the records were cut: writing them to stdout failed \(EPIPE: the reader stopped before the end\) after 1 of their lines was written; the second read stopped there, so they are not a view of it\.$/m);
-  // macOS gives a write to a socket whose reader has just gone EPROTOTYPE at times: the same words (S423)
-  for (const code of ['EPROTOTYPE', 'ECONNRESET']) {
+  // the other names macOS can give a write to a socket whose reader has just gone: the same words (S423)
+  for (const code of ['ENOTCONN', 'EPROTOTYPE', 'ECONNRESET']) {
     const m2 = importModule(d, `${code}.mjs`, `const writeSync = fs.writeSync; let calls = 0;\nfs.writeSync = (fd, ...a) => { if (fd === 1 && ++calls === 2) throw Object.assign(new Error('write'), { code: '${code}' }); return writeSync(fd, ...a); };`);
     const q = spawnSync(process.execPath, ['--import', m2, CLI, 'records', f], { encoding: 'utf8', maxBuffer: 64 << 20 });
     assert.equal(q.status, 1, q.stderr);

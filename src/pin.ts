@@ -347,9 +347,11 @@ const LOCK_POLL_MS = 100;
 const RENAME_RETRY = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const RENAME_TRIES = 20;
 const RENAME_PAUSE_MS = 100;
-/** A file system stamps a change by a clock that ticks (NTFS every 16 ms, Linux before 6.13 every 1 to 10), so two
- *  writes inside one tick bear one ctime. A ctime younger than this, longer than any such tick, when a read of the
- *  source begins cannot show that nothing was written during that read: the source is then read again and compared. */
+/** A file system stamps a change by a clock that ticks, so two writes inside one tick bear one ctime: on Windows the
+ *  system's clock (measured at GitHub's machines, S423: 704 of 2,000 pairs of writes 1 ms apart bore one, none 2 ms
+ *  apart; the tick can be 16 ms), on Linux before 6.13 the kernel's, 1 to 10 ms. A ctime younger than this, longer than
+ *  any such tick, when a read of the source begins cannot show that nothing was written during that read: the source is
+ *  then read again and compared. */
 const STAMP_MS = 100;
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 const NL = Buffer.from('\n');

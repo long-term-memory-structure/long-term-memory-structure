@@ -706,9 +706,10 @@ function prefixCollisions(cmd: string, files: string[]): string[] {
 const out = (s: string): void => { if (s) process.stdout.write(s); };
 const err = (s: string): void => { process.stderr.write(s.endsWith('\n') ? s : s + '\n'); };
 /** The errors by which a write to stdout says that its reader has gone: EPIPE; on Windows EOF as well; and on macOS,
- *  when stdout is a socket (as Node gives a child it starts), at times EPROTOTYPE, a race in its kernel that a
- *  stream's write hands on as ECONNRESET (libuv, src/unix/stream.c). */
-const READER_GONE: ReadonlySet<string | undefined> = new Set(['EPIPE', 'EOF', 'ECONNRESET', 'EPROTOTYPE']);
+ *  when stdout is a socket (as Node gives a child it starts), at times ENOTCONN (measured at GitHub's macOS machines,
+ *  S423: 4 of 1,608 runs whose reader left; none on Linux or Windows) and, by libuv's own note (src/unix/stream.c), a
+ *  race of the kernel it hands on as ECONNRESET, and a write of our own as EPROTOTYPE. */
+const READER_GONE: ReadonlySet<string | undefined> = new Set(['EPIPE', 'EOF', 'ENOTCONN', 'ECONNRESET', 'EPROTOTYPE']);
 /** Set once outParts has said what it could not write: the stdout error handler (at the end of this file) then exits
  *  with the status set, adding no message of its own. */
 let outCutSaid = false;
