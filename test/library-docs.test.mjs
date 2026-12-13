@@ -469,10 +469,10 @@ const AT_MAIN = [];
 /** The files the README may link through GitHub Pages rather than at the release's tag, by name. Pages publishes a
  *  branch, never a tag, and it is the one address of the repository where an HTML page of docs/ renders: at the tag,
  *  GitHub's view of docs/compaction.html shows its source and the raw view serves it as text/plain (curl, S359).
- *  README:5 links it through Pages since eee77b7 (2026-10-18, "the compaction explainer as a page for GitHub Pages");
- *  S359 kept it there, since Pages is the one address where the page renders. Never docs/library.md (A7). An entry the README does not link through Pages fails, so
+ *  README:5 linked it through Pages from eee77b7 (2026-10-18) to 2026-12-13, when the page moved to a repository and an address of its own,
+ *  compaction.ltms.sh: none since. Never docs/library.md (A7). An entry the README does not link through Pages fails, so
  *  an exception does not outlive its use. */
-const AT_PAGES = ['docs/compaction.html'];
+const AT_PAGES = [];
 
 /** What is wrong with a file's links into the repository, one line each: a link not at the tag (at another tag, at a
  *  branch, through GitHub Pages, or relative, at no ref), unless it is at main and names a file `atMain` excuses, or
