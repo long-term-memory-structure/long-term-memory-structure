@@ -1559,6 +1559,20 @@ test('command: a reader that closes the pipe early: exit 0, and the closing line
   } finally { rm(dir); }
 });
 
+test('command: a reader that has gone, as each system tells it (EPIPE; ECONNRESET from a socket on macOS, where libuv names a race of the kernel so; EOF on Windows): exit 0, and the closing line alone on stderr; any other error of the write is said, and exits 1 (S423)', () => {
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, 'one.jsonl'), session([[W, X]], null));
+    for (const [code, status] of [['EPIPE', 0], ['ECONNRESET', 0], ['EPROTOTYPE', 0], ['EOF', 0], ['EIO', 1]]) {
+      const gone = join(dir, `${code}.cjs`);   // the first write to stdout fails, as a stream's write does: its callback, then the stream's error
+      writeFileSync(gone, `process.stdout.write = (part, cb) => { const e = Object.assign(new Error('write ${code}'), { code: '${code}' }); process.nextTick(() => { if (typeof cb === 'function') cb(e); process.stdout.emit('error', e); }); return false; };`);
+      const r = ltms(['search', W, dir], { node: ['-r', gone] });
+      const closing = 'ltms search: 1 matching turn in 1 of 1 file (1 read, 0 failed); 1 shown.\n';
+      assert.deepEqual([r.code, r.err], [status, status ? `${closing}ltms: cannot write the output (${code}); what was written so far is incomplete.\n` : closing], code);
+    }
+  } finally { rm(dir); }
+});
+
 test("command: a query holding a quote is echoed quoted for the shell, and its next command runs; gapScripts adds up over the files", () => {
   const dir = tmp();
   try {

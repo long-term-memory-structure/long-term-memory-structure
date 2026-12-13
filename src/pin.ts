@@ -347,6 +347,10 @@ const LOCK_POLL_MS = 100;
 const RENAME_RETRY = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const RENAME_TRIES = 20;
 const RENAME_PAUSE_MS = 100;
+/** A file system stamps a change by a clock that ticks (NTFS every 16 ms, Linux before 6.13 every 1 to 10), so two
+ *  writes inside one tick bear one ctime. A ctime younger than this, longer than any such tick, when a read of the
+ *  source begins cannot show that nothing was written during that read: the source is then read again and compared. */
+const STAMP_MS = 100;
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 const NL = Buffer.from('\n');
 
@@ -1313,11 +1317,11 @@ function pinOne(rel: string, src: string, e: Env): Outcome {
   // made of the very bytes the decision hashed; otherwise (a file touched, or read with --rehash) the source is only read,
   // and the temp is written by a second read through the same descriptor when the decision is to write, its bytes
   // checked against the first read's (the closure check's V3: writing every file read into a temp failed ENOSPC on a
-  // full disk where 0.2.1 found the file unchanged). A source written in place while it is read (its ctime moved) is
-  // read again up to the cut and compared, so a copy torn between two versions is never kept: one read more, then a
-  // failure, source-changed (the closure check's V1). The temp is cut back to the cut, and removed again, with any
-  // directory made for it, when nothing is renamed in. It is a write into the pin: a pin whose lock is lost stops before
-  // it (and again before the rename, below: a copy can take long)
+  // full disk where 0.2.1 found the file unchanged). A source written in place while it is read (its ctime moved, or
+  // is too young to tell: STAMP_MS) is read again up to the cut and compared, so a copy torn between two versions is
+  // never kept: one read more, then a failure, source-changed (the closure check's V1). The temp is cut back to the
+  // cut, and removed again, with any directory made for it, when nothing is renamed in. It is a write into the pin: a
+  // pin whose lock is lost stops before it (and again before the rename, below: a copy can take long)
   let sfd: number;
   try { sfd = openSync(src, 'r'); } catch (err) { if (!isFsError(err)) throw err; return fail('read', src, err); }
   const dir = dirname(dst), tmp = join(dir, tempName(basename(dst)));
@@ -1343,9 +1347,9 @@ function pinOne(rel: string, src: string, e: Env): Outcome {
       try {
         if (fd !== null && attempt > 0) ftruncateSync(fd, 0);
         const t = fd;
-        const c0 = fstatSync(sfd, { bigint: true }).ctimeNs;
+        const young = BigInt(Date.now() - STAMP_MS) * 1_000_000n, c0 = fstatSync(sfd, { bigint: true }).ctimeNs;
         q = pass(sfd, e.chunk, { marks, ...(t === null ? {} : { sink: (b: Buffer, at: number) => writeAt(t, b, at) }) });
-        moved = fstatSync(sfd, { bigint: true }).ctimeNs !== c0;
+        moved = c0 > young || fstatSync(sfd, { bigint: true }).ctimeNs !== c0;
         if (moved) {
           // written while it was read: the bytes up to the cut, read again, must hash as they did, or the read is torn
           const n = jsonl ? q.cut : q.bytes, again = pass(sfd, e.chunk, { limit: n });

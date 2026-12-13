@@ -3,8 +3,15 @@
 ## Not released yet
 
 Windows and macOS. The tests run at GitHub on Linux, macOS and Windows (Node 20 and 24) at every push; until now they had run on Linux only. What ltms prints on Linux
-and macOS is what it printed.
+is what it printed, and on macOS too, but for the first entry below.
 
+- macOS: a reader that stops early is known by the other name macOS can give it. When ltms's output went straight to a program (a socket, not a shell's pipe) that closed it,
+  `search`, `index`, `skeleton` and `stats` could end with "cannot write the output (ECONNRESET)" and exit 1. They end quietly now, as for EPIPE, and `records` and `shapes` say
+  "the reader stopped before the end".
+- `ltms pin`, every system: a file rewritten in place while a pin reads it is noticed also when both writes bear one time. A file system stamps a change by a clock that ticks
+  (about every 16 ms on Windows), and a copy torn between two versions written inside one tick could be kept. A file changed less than 0.1 s before its read begins is now read again
+  and compared.
+- The skill says where the copies made by `ltms pin` stand, and that `index`, `search` and `skeleton` read them there. It named only the folder whose files Claude Code deletes.
 - Windows, every command a message gives: a path is written as one quoted word, `'C:\Users\me\...'`, which Git Bash and PowerShell read alike; it was written for POSIX shells
   (`'C:'\\'Users'...`), which PowerShell does not read. Where Windows has no such command (`ls -l`, `find -samefile`, `head` or `sed` in PowerShell), the message gives Windows' own
   (`icacls`, `fsutil hardlink list`, `Get-Content`).

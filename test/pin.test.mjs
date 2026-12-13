@@ -5255,8 +5255,8 @@ test('S369 (the closure check\'s V3): a file touched (its bytes the same) and --
   } finally { t.clean(); }
 });
 
-test('S369 (the closure check\'s V1): a source written in place while a pin reads it (its ctime moves) is read again: a read torn between two versions is never kept; read whole the second time, that version is pinned; torn twice, the file fails (source-changed) and nothing is written', async () => {
-  for (const times of [1, 2]) {
+test('S369 (the closure check\'s V1): a source written in place while a pin reads it (its ctime moves) is read again: a read torn between two versions is never kept; read whole the second time, that version is pinned; torn twice, the file fails (source-changed) and nothing is written; and the same where changes 60 ms apart can bear one ctime, as NTFS stamps them by a clock that ticks every 16 ms (S423)', async () => {
+  for (const tickMs of [0, 60]) for (const times of [1, 2]) {
     const t = tree();
     try {
       const rel = `${Q}/${SB}.jsonl`, src = t.src(rel);
@@ -5268,8 +5268,10 @@ test('S369 (the closure check\'s V1): a source written in place while a pin read
       // file), as by another process: the rest of that pass reads the new version
       const at0 = times === 1 ? [1] : [1, 3], next = times === 1 ? [v3] : [v3, v4];
       const patch = `
-        let fdSrc = null, k = 0; const os = fs.openSync, rs = fs.readSync, wf = fs.writeFileSync;
-        const at0 = ${JSON.stringify(at0)}, next = ${JSON.stringify(next)};
+        let fdSrc = null, k = 0, first = null; const os = fs.openSync, rs = fs.readSync, wf = fs.writeFileSync, fst = fs.fstatSync;
+        const at0 = ${JSON.stringify(at0)}, next = ${JSON.stringify(next)}, tick = ${tickMs}n * 1000000n;
+        // the source's ctime as a file system with that tick would give it, counted from the first one seen
+        fs.fstatSync = function (fd) { const s = fst.apply(this, arguments); if (tick && fd === fdSrc) { first ??= s.ctimeNs; s.ctimeNs = first + (s.ctimeNs - first) / tick * tick; } return s; };
         fs.openSync = function (p) { const fd = os.apply(this, arguments); if (String(p) === ${JSON.stringify(src)}) fdSrc = fd; return fd; };
         fs.readSync = function (fd, buf, off, len, pos) {
           const n = rs.apply(this, arguments);

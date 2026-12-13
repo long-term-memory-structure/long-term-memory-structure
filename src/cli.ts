@@ -705,6 +705,10 @@ function prefixCollisions(cmd: string, files: string[]): string[] {
 
 const out = (s: string): void => { if (s) process.stdout.write(s); };
 const err = (s: string): void => { process.stderr.write(s.endsWith('\n') ? s : s + '\n'); };
+/** The errors by which a write to stdout says that its reader has gone: EPIPE; on Windows EOF as well; and on macOS,
+ *  when stdout is a socket (as Node gives a child it starts), at times EPROTOTYPE, a race in its kernel that a
+ *  stream's write hands on as ECONNRESET (libuv, src/unix/stream.c). */
+const READER_GONE: ReadonlySet<string | undefined> = new Set(['EPIPE', 'EOF', 'ECONNRESET', 'EPROTOTYPE']);
 /** Set once outParts has said what it could not write: the stdout error handler (at the end of this file) then exits
  *  with the status set, adding no message of its own. */
 let outCutSaid = false;
@@ -2705,7 +2709,7 @@ function shapesCut(what: 'report' | 'list', e: NodeJS.ErrnoException, wrote: num
  *  it failed, and how many of `ofLines` were written before it, the verb agreeing with that number ("after 1 of their
  *  lines was written", "after 0 ... were": S375's closure check, CS). */
 function writeFailure(e: NodeJS.ErrnoException, what: 'it' | 'them', wrote: number, ofLines: string): string {
-  const why = e.code === 'EPIPE' || e.code === 'EOF' ? `${e.code}: the reader stopped before the end` : e.code === 'ENOSPC' ? 'ENOSPC: the disk is full' : (e.code ?? 'an error');
+  const why = READER_GONE.has(e.code) ? `${e.code}: the reader stopped before the end` : e.code === 'ENOSPC' ? 'ENOSPC: the disk is full' : (e.code ?? 'an error');
   return `writing ${what} to stdout failed (${why}) after ${wrote} of ${ofLines} ${wrote === 1 ? 'was' : 'were'} written`;
 }
 
@@ -3088,7 +3092,7 @@ function main(argv: string[]): number | Promise<number> {
 // must arrive whole (outParts: shapes) has said what was cut, and set the status to 1, before this runs (a write's
 // callback comes before the stream's error), so nothing more is said for it.
 process.stdout.on('error', (e: NodeJS.ErrnoException) => {
-  if (e.code === 'EPIPE' || outCutSaid) process.exit(process.exitCode ?? 0);
+  if (READER_GONE.has(e.code) || outCutSaid) process.exit(process.exitCode ?? 0);
   process.stderr.write(`ltms: cannot write the output (${e.code ?? e.message}); what was written so far is incomplete.\n`);
   process.exit(1);
 });
