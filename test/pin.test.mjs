@@ -514,7 +514,8 @@ test('pin, inside is measured on real paths: through a symlink to the config dir
       const r = await pinPaths([t.src(Q)], t.opts({ to: join(t.tmp, 'CLAUDE', 'pins-default') }));
       assert.deepEqual([r.k, r.coverage?.files.new], ['pinned', 1]);
     }
-    for (const to of [`${t.config}-pins`, join(t.config, 'projects', '..', '..', 'elsewhere'), cased]) {
+    // CLAUDE beside claude is another directory only where the file system tells case apart: not on macOS or Windows
+    for (const to of [`${t.config}-pins`, join(t.config, 'projects', '..', '..', 'elsewhere'), ...(process.platform === 'linux' ? [cased] : [])]) {
       const r = await pinPaths([t.src(Q)], t.opts({ to, platform: 'linux' }));
       assert.deepEqual([r.k, r.coverage?.files.new], ['pinned', 1], to);
     }

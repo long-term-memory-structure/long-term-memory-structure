@@ -1095,9 +1095,9 @@ test('command: the walk: a symbolic link named is followed, links met under a di
   try {
     const A = join(base, 'A'), B = join(base, 'B'), out = join(base, 'out');
     for (const d of [join(A, 'abc'), B, join(out, 'sub')]) mkdirSync(d, { recursive: true });
-    // sorted by UTF-16 code units: Z (0x5a) before a (0x61); abc.jsonl before abc/x.jsonl ('.' 0x2e before '/' 0x2f);
+    // sorted by UTF-16 code units: Q (0x51) before a (0x61); abc.jsonl before abc/x.jsonl ('.' 0x2e before '/' 0x2f);
     // z (0x7a) before e with an acute accent (0xe9)
-    const sorted = ['Z.jsonl', 'abc.jsonl', join('abc', 'x.jsonl'), 'abd.jsonl', 'z.jsonl', `${cp(0xe9)}.jsonl`];
+    const sorted = ['Q.jsonl', 'abc.jsonl', join('abc', 'x.jsonl'), 'abd.jsonl', 'z.jsonl', `${cp(0xe9)}.jsonl`];
     for (const n of [...sorted].reverse()) writeFileSync(join(A, n), session([[`${W} ${n.length}`, X]], null));
     writeFileSync(join(A, 'notes.txt'), session([[W, X]], null));   // not *.jsonl: not read
     assert.equal(spawnSync('mkfifo', [join(A, 'pipe.jsonl')]).status, 0);   // not a regular file: not read (it would block)
