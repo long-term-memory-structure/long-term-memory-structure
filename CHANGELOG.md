@@ -1,6 +1,6 @@
 # Changes
 
-## 0.3.2 (not released yet)
+## Not released yet
 
 Windows and macOS. The tests run at GitHub on Linux, macOS and Windows (Node 20 and 24) at every push; until now they had run on Linux only. What ltms prints on Linux
 and macOS is what it printed.
