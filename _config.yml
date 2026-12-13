@@ -1,7 +1,9 @@
 # GitHub Pages: the site at structure.ltms.sh is this repository's README
 title: Long-Term Memory Structure (ltms)
 description: ltms reads Claude Code's transcripts across their compactions and gives an agent a small index of its own history, with an address back to every line. Local files only, no network connections, MIT licence.
+remote_theme: long-term-memory-structure/theory
 url: https://structure.ltms.sh
+baseurl: ""
 defaults:
   - scope:
       path: ""
