@@ -1,5 +1,22 @@
 # Changes
 
+## 0.3.2 (not released yet)
+
+Windows and macOS. The tests run at GitHub on Linux, macOS and Windows (Node 20 and 24) at every push; until now they had run on Linux only. What ltms prints on Linux
+and macOS is what it printed.
+
+- Windows, every command a message gives: a path is written as one quoted word, `'C:\Users\me\...'`, which Git Bash and PowerShell read alike; it was written for POSIX shells
+  (`'C:'\\'Users'...`), which PowerShell does not read. Where Windows has no such command (`ls -l`, `find -samefile`, `head` or `sed` in PowerShell), the message gives Windows' own
+  (`icacls`, `fsutil hardlink list`, `Get-Content`).
+- Windows, `ltms shapes`: a file is told from another by its whole number (64 bits on NTFS). As JavaScript numbers two of them could be equal, and one of the two files was left out
+  of the report without a word.
+- Windows: a `~` that starts a path, and a `*` or `?` in its last part, are read by ltms itself where the shell hands them on (cmd.exe, PowerShell). `--to ~/claude-pins` made a directory
+  named `~`.
+- Windows, `ltms pin`: a copy is not made read-only because its source is: Windows refuses a rename over a read-only file, so a file that grew could not be pinned again. A pin
+  that is stopped because its console window closes ends without an error of its own. A log that may not be read is told by opening it.
+- Windows, `ltms skill`: the line that installs the skill is given for PowerShell too.
+- Windows: a file given twice, in two spellings that differ by case, is read once.
+
 ## 0.3.1 (2026-11-16)
 
 - `ltms records <folder>`: the loop the message gives holds the folder's name as written; a name with `$&`, `` $` `` or `$$` in it was
