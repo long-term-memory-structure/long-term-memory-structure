@@ -23,7 +23,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { validate, validateText } from './shapes-validate.mjs';
-import { NO_FIFOS, NO_LINKS, WIN } from './platform.mjs';
+import { NO_FIFOS, NO_LINKS, quotedWord, WIN } from './platform.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
@@ -1900,7 +1900,7 @@ test("shapes (0.3.1, k2): with --vocabulary, the closing line says to read the r
     copyFileSync(DOCS, own);
     const closing = (err) => err.split('\n').find((l) => /^ltms shapes: \d+ files? read/.test(l)) ?? '';
     // the shell quoting of the commands ltms prints, written here from its rule: in '', a ' or a \ as '\<it>'
-    const quote = (s) => `'${s.replace(/['\\]/g, (c) => `'\\${c}'`)}'`;
+    const quote = (s) => (WIN ? quotedWord(s) : `'${s.replace(/['\\]/g, (c) => `'\\${c}'`)}'`);
     const r = shapes(['--vocabulary', own, ...CC]);
     assert.equal(r.code, 0, r.err);
     const tail = (path) => `; before you send it, read its first line's allowed list and the words of the vocabulary you gave, '${path}' (you chose them too), and check it: ltms shapes --check <the report> --vocabulary ${quote(path)}`;

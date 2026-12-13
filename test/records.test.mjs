@@ -154,7 +154,7 @@ test('records: an empty file is a header and no record; a file of one line with 
 
 test('records: usage errors exit 2 and name the fix; a file that cannot be read exits 1; --help is its whole part', () => {
   const d = tmp();
-  for (const [args, re] of [[[], /give one transcript \(none was given\)/], [['a.jsonl', 'b.jsonl'], /give one transcript \(2 were given\)/], [[d], /is a directory; records reads one transcript\. For a folder: mkdir -p records; \( .* for f in /], [['-'], /reading from standard input/], [['--frobnicate', 'x.jsonl'], /unknown option '--frobnicate'/]]) {
+  for (const [args, re] of [[[], /give one transcript \(none was given\)/], [['a.jsonl', 'b.jsonl'], /give one transcript \(2 were given\)/], [[d], /is a directory; records reads one transcript\. For a folder(?:, in Git Bash)?: mkdir -p records; \( .* for f in /], [['-'], /reading from standard input/], [['--frobnicate', 'x.jsonl'], /unknown option '--frobnicate'/]]) {
     const r = run(...args);
     assert.equal(r.status, 2, `${args.join(' ')}: ${r.stderr}`);
     assert.equal(r.stdout, '', args.join(' '));

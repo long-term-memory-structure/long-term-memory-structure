@@ -2095,8 +2095,9 @@ function isUnder(p: string, dir: string): boolean {
   return r === '' || (r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r));
 }
 const isLink = (p: string): boolean => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
-/** Whether this process may read the file at p (access, R_OK). */
-const readable = (p: string): boolean => { try { accessSync(p, fsConstants.R_OK); return true; } catch { return false; } };
+/** Whether this process may read the regular file at p: access, R_OK; on Windows, where Node's access looks at no access
+ *  list and calls every file readable, by opening it. */
+const readable = (p: string): boolean => { try { if (WIN) closeSync(openSync(p, 'r')); else accessSync(p, fsConstants.R_OK); return true; } catch { return false; } };
 
 /** What follows a command of Git Bash's that prints line n of a file (head, sed), on Windows: PowerShell's. */
 const inPowerShell = (file: string, n: number): string => (WIN ? ` (in PowerShell: Get-Content ${windowsPath(file)} -TotalCount ${n}${n === 1 ? '' : ' | Select-Object -Last 1'})` : '');

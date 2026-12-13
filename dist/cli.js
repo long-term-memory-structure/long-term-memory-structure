@@ -2471,9 +2471,13 @@ const isLink = (p) => { try {
 catch {
     return false;
 } };
-/** Whether this process may read the file at p (access, R_OK). */
+/** Whether this process may read the regular file at p: access, R_OK; on Windows, where Node's access looks at no access
+ *  list and calls every file readable, by opening it. */
 const readable = (p) => { try {
-    accessSync(p, fsConstants.R_OK);
+    if (WIN)
+        closeSync(openSync(p, 'r'));
+    else
+        accessSync(p, fsConstants.R_OK);
     return true;
 }
 catch {
