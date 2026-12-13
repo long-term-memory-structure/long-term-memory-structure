@@ -6,8 +6,8 @@ Windows and macOS. The tests run at GitHub on Linux, macOS and Windows (Node 20 
 is what it printed, and on macOS too, but for the first entry below.
 
 - macOS: a reader that stops early is known by the other name macOS can give it. When ltms's output went straight to a program (a socket, not a shell's pipe) that closed it,
-  `search`, `index`, `skeleton` and `stats` ended at times with "cannot write the output (ENOTCONN)" and exit 1 (4 of 1,608 runs measured). They end quietly now, as for EPIPE,
-  and `records` and `shapes` say "the reader stopped before the end".
+  `search`, `index`, `skeleton` and `stats` ended at times with "cannot write the output (ENOTCONN)" and exit 1 (44 of 9,600 runs measured at GitHub's macOS machines; none of 9,600 now). They end quietly, as for
+  EPIPE, and `records` and `shapes` say "the reader stopped before the end".
 - `ltms pin`, every system: a file rewritten in place while a pin reads it is noticed also when both writes bear one time. A file system stamps a change by a clock that ticks
   (on Windows two writes a millisecond apart often bear one time), and a copy torn between two versions written inside one tick could be kept. A file changed less than 0.1 s before its read begins is now read again
   and compared.

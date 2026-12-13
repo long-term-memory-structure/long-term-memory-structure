@@ -807,7 +807,7 @@ const out = (s) => { if (s)
 const err = (s) => { process.stderr.write(s.endsWith('\n') ? s : s + '\n'); };
 /** The errors by which a write to stdout says that its reader has gone: EPIPE; on Windows EOF as well; and on macOS,
  *  when stdout is a socket (as Node gives a child it starts), at times ENOTCONN (measured at GitHub's macOS machines,
- *  S423: 4 of 1,608 runs whose reader left; none on Linux or Windows) and, by libuv's own note (src/unix/stream.c), a
+ *  S423: 44 of 9,600 runs whose reader left; none of 804 on Linux or Windows) and, by libuv's own note (src/unix/stream.c), a
  *  race of the kernel it hands on as ECONNRESET, and a write of our own as EPROTOTYPE. */
 const READER_GONE = new Set(['EPIPE', 'EOF', 'ENOTCONN', 'ECONNRESET', 'EPROTOTYPE']);
 /** Set once outParts has said what it could not write: the stdout error handler (at the end of this file) then exits
