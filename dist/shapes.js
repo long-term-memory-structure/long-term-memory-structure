@@ -347,7 +347,10 @@ export function collectFiles(paths) {
     const files = new Map(), listed = new Set(), again = new Set();
     const failed = [], notUtf8 = [];
     let symlinks = 0, special = 0;
-    const addFile = (p, st) => { const id = `${st.dev}:${st.ino}`; if (!files.has(id))
+    // a file or a directory by its device and inode, as bigints: NTFS gives a file a number of 64 bits, and as JavaScript
+    // numbers, exact to 53, those of files made one after the other can be one, and all of them but one be passed over
+    const idOf = (st) => `${st.dev}:${st.ino}`;
+    const addFile = (p, st) => { const id = idOf(st); if (!files.has(id))
         files.set(id, p); };
     // a depth-first walk per path given, with its own stack, in the order a recursive one takes: each entry in its
     // directory's order, a directory entered where it is met. `fresh`: the directory is listed for the first time in the
@@ -366,14 +369,14 @@ export function collectFiles(paths) {
             st = given;
         else
             try {
-                st = lstatSync(d);
+                st = lstatSync(d, { bigint: true });
             }
             catch (e) {
                 if (count)
                     failed.push({ path: d, error: e });
                 return;
             }
-        const id = `${st.dev}:${st.ino}`;
+        const id = idOf(st);
         if (entered.has(id)) {
             if (met !== null)
                 again.add(met);
@@ -396,7 +399,7 @@ export function collectFiles(paths) {
     for (const p of paths) {
         let st;
         try {
-            st = statSync(p);
+            st = statSync(p, { bigint: true });
         }
         catch (e) {
             failed.push({ path: p, error: e });
@@ -433,7 +436,7 @@ export function collectFiles(paths) {
                     special++; // a FIFO (reading it would wait), a socket, a device: counted, never opened
                 else
                     try {
-                        addFile(full, statSync(full));
+                        addFile(full, statSync(full, { bigint: true }));
                     }
                     catch (x) {
                         failed.push({ path: full, error: x });

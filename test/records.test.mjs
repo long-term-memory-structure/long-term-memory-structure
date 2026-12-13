@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { NO_FIFOS, NO_RENAME_OVER_OPEN, NO_SH, quotedWord, sh as inSh, WIN } from './platform.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
@@ -527,7 +528,7 @@ test('records (S375, O16): a file that holds more than the size it had when it w
   assert.match(r.stderr, /warning: '\/proc\/version' holds more than the 0 bytes it had when it was opened .*the records are of its first 0 bytes/);
 });
 
-test('records (S375, O8): a path that names another file by the end (renamed over between the reads) is said on stderr; the records are of the file as opened', () => {
+test('records (S375, O8): a path that names another file by the end (renamed over between the reads) is said on stderr; the records are of the file as opened', { skip: NO_RENAME_OVER_OPEN }, () => {
   const d = tmp(), f = synthetic(d), other = join(d, 'other.jsonl');
   writeFileSync(other, '{"type":"x"}\n');
   const mod = importModule(d, 'swap.mjs', [
@@ -541,15 +542,17 @@ test('records (S375, O8): a path that names another file by the end (renamed ove
   rmSync(d, { recursive: true });
 });
 
-test('records (S375 O2, S376): the folder loop is one in the README, the help and the folder messages; run as written by bash, zsh and sh, it keeps the records of a run that succeeds, names on stderr the run that fails and each entry named .jsonl that is not a regular file, ends with status 1 after a failure and never calls exit, and over an empty folder does nothing and ends with 0', (t) => {
+test('records (S375 O2, S376): the folder loop is one in the README, the help and the folder messages; run as written by bash, zsh and sh, it keeps the records of a run that succeeds, names on stderr the run that fails and each entry named .jsonl that is not a regular file, ends with status 1 after a failure and never calls exit, and over an empty folder does nothing and ends with 0', { skip: NO_SH }, (t) => {
   const readme = readFileSync(join(root, 'README.md'), 'utf8');
   const pick = (text) => text.split('\n').map((l) => l.trim()).find((l) => l.startsWith('mkdir -p records;'));
   const d = tmp();
   const fromReadme = pick(readme), fromHelp = pick(run('--help').stdout);
   assert.ok(fromReadme, 'the README has the loop');
   assert.equal(fromHelp, fromReadme, 'the help gives the README\'s loop');
-  assert.equal(pick(run(d).stderr.replace(/^.*For a folder: /s, '')), fromReadme.replace('<folder>', `'${d}'`), 'the directory message gives it, for the folder given');
-  assert.equal(pick(run().stderr.replace(/^.*For a folder: /s, '')), fromReadme, 'the message for no path gives it');
+  // on Windows the messages say whose the loop is
+  const before = WIN ? /^.*For a folder, in Git Bash: /s : /^.*For a folder: /s;
+  assert.equal(pick(run(d).stderr.replace(before, '')), fromReadme.replace('<folder>', () => quotedWord(d)), 'the directory message gives it, for the folder given');
+  assert.equal(pick(run().stderr.replace(before, '')), fromReadme, 'the message for no path gives it');
   // pasted into an interactive shell, exit would close the terminal: the status is the last command's
   assert.doesNotMatch(fromReadme, /\bexit\b/, 'the loop calls exit');
   const asRoot = process.getuid?.() === 0;
@@ -557,21 +560,23 @@ test('records (S375 O2, S376): the folder loop is one in the README, the help an
   mkdirSync(folder); mkdirSync(empty);
   writeFileSync(join(folder, 'aaaaaaaa-ok.jsonl'), '{"type":"x"}\n');
   writeFileSync(join(folder, 'bbbbbbbb-no.jsonl'), '{"type":"x"}\n');
-  spawnSync('chmod', ['000', join(folder, 'bbbbbbbb-no.jsonl')]);
-  const fifo = spawnSync('mkfifo', [join(folder, 'cccccccc-fifo.jsonl')]).status === 0;
+  // the run that fails: a file without read permission; on Windows, where what an administrator starts from Git Bash reads
+  // every file, ltms is a function that fails on that file
+  if (!WIN) spawnSync('chmod', ['000', join(folder, 'bbbbbbbb-no.jsonl')]);
+  const ltmsThere = `ltms() { ${WIN ? 'case "$2" in *bbbbbbbb-no*) return 1;; esac; ' : ''}"${process.execPath}" "${CLI}" "$@"; }; `;
+  const fifo = !NO_FIFOS && spawnSync('mkfifo', [join(folder, 'cccccccc-fifo.jsonl')]).status === 0;
   mkdirSync(join(folder, 'dddddddd-dir.jsonl'));
   // each shell as it starts with no startup file of the user's (zsh -f; no BASH_ENV or ENV)
   const env = { ...process.env }; delete env.BASH_ENV; delete env.ENV;
   const shells = [['bash', []], ['zsh', ['-f']], ['sh', []]];
   let ran = 0;
   for (const [sh, flags] of shells) {
-    if (spawnSync(sh, [...flags, '-c', 'true']).status !== 0) { t.diagnostic(`${sh} is not here: the loop is not run by it`); continue; }
+    if (inSh('true', { shell: sh, flags }).status !== 0) { t.diagnostic(`${sh} is not here: the loop is not run by it`); continue; }
     ran++;
     for (const src of [folder, empty]) {
       const work = join(d, `${sh}-${basename(src)}`);
       mkdirSync(work);
-      const script = `ltms() { "${process.execPath}" "${CLI}" "$@"; }; ` + fromReadme.replace('<folder>', `'${src}'`);
-      const r = spawnSync(sh, [...flags, '-c', script], { cwd: work, encoding: 'utf8', env, timeout: 60000 });
+      const r = inSh(ltmsThere + fromReadme.replace('<folder>', () => `'${src}'`), { shell: sh, flags, cwd: work, env, timeout: 60000 });
       const what = `${sh} over ${basename(src)}: status ${r.status}, stderr ${JSON.stringify(r.stderr)}`;
       assert.doesNotMatch(r.stderr, /no matches found|no match/, what);
       if (src === empty) {
@@ -589,13 +594,13 @@ test('records (S375 O2, S376): the folder loop is one in the README, the help an
     }
   }
   assert.ok(ran > 0, 'no shell ran the loop');
-  spawnSync('chmod', ['600', join(folder, 'bbbbbbbb-no.jsonl')]);
+  if (!WIN) spawnSync('chmod', ['600', join(folder, 'bbbbbbbb-no.jsonl')]);
   rmSync(d, { recursive: true });
 });
 
 // O15 (b) (K3's closure check, S376): an open error of another kind than the four named ones printed Node's own message,
 // which holds the raw path, so a newline in the path split the line
-test("records (S376, O15 b): an open error of another kind (a symbolic link to itself: ELOOP) prints Node's own words with the path's controls escaped too, so a newline in the path cannot split the line", () => {
+test("records (S376, O15 b): an open error of another kind (a symbolic link to itself: ELOOP) prints Node's own words with the path's controls escaped too, so a newline in the path cannot split the line", { skip: WIN && 'a name on Windows holds no control character' }, () => {
   const d = tmp(), f = join(d, 'a\nb.jsonl');
   symlinkSync(f, f);
   const r = run(f);
@@ -609,7 +614,7 @@ test("records (S376, O15 b): an open error of another kind (a symbolic link to i
 // n8 and n9 (K3's closure check, S376): the loop stopped at $ZSH_VERSION under set -u in bash and sh (unbound: status 1,
 // nothing converted), and the directory message built the loop with String.prototype.replace, which reads $&, $` and $$
 // in the folder's name as patterns
-test('records (S376, n8 and n9): the folder loop runs under set -u in bash and sh, and the directory message gives a folder name holding $&, $` or $$ as written', () => {
+test('records (S376, n8 and n9): the folder loop runs under set -u in bash and sh, and the directory message gives a folder name holding $&, $` or $$ as written', { skip: NO_SH }, () => {
   const readme = readFileSync(join(root, 'README.md'), 'utf8');
   const loop = readme.split('\n').map((l) => l.trim()).find((l) => l.startsWith('mkdir -p records;'));
   const d = tmp(), folder = join(d, 'in');
@@ -618,12 +623,12 @@ test('records (S376, n8 and n9): the folder loop runs under set -u in bash and s
   const env = { ...process.env }; delete env.BASH_ENV; delete env.ENV; delete env.ZSH_VERSION;
   let ran = 0;
   for (const sh of ['bash', 'sh']) {
-    if (spawnSync(sh, ['-c', 'true']).status !== 0) continue;
+    if (inSh('true', { shell: sh }).status !== 0) continue;
     ran++;
     const work = join(d, `u-${sh}`);
     mkdirSync(work);
     const script = `set -u; ltms() { "${process.execPath}" "${CLI}" "$@"; }; ` + loop.replace('<folder>', () => `'${folder}'`);
-    const r = spawnSync(sh, ['-c', script], { cwd: work, encoding: 'utf8', env, timeout: 60000 });
+    const r = inSh(script, { shell: sh, cwd: work, env, timeout: 60000 });
     assert.equal(r.status, 0, `${sh} under set -u: status ${r.status}, stderr ${JSON.stringify(r.stderr)}`);
     assert.deepEqual(readdirSync(join(work, 'records')), ['aaaaaaaa-ok.records.jsonl'], `${sh} under set -u`);
   }
@@ -633,7 +638,7 @@ test('records (S376, n8 and n9): the folder loop runs under set -u in bash and s
     mkdirSync(dir);
     const r = run(dir);
     assert.equal(r.status, 2, r.stderr);
-    assert.ok(r.stderr.includes(`for f in '${dir}'/*.jsonl`), `${name}: ${r.stderr}`);
+    assert.ok(r.stderr.includes(`for f in ${quotedWord(dir)}/*.jsonl`), `${name}: ${r.stderr}`);
   }
   rmSync(d, { recursive: true });
 });
@@ -802,7 +807,7 @@ test('records (S376, UTC): utc only for a stamp in the extended format with seco
   rmSync(d, { recursive: true });
 });
 
-test('records (S376, R2 O4): the check the README and --help give, run as they give it on a transcript still being written (its last line half written, then finished, then followed by more): the bytes the header names balance the records', { skip: process.platform === 'win32' && 'head -c and wc -l' }, () => {
+test('records (S376, R2 O4): the check the README and --help give, run as they give it on a transcript still being written (its last line half written, then finished, then followed by more): the bytes the header names balance the records', { skip: NO_SH }, () => {
   const flat = (s) => s.replace(/\s+/g, ' ');
   const readme = flat(readFileSync(join(root, 'README.md'), 'utf8')), help = flat(run('--help').stdout);
   const LIVE = 'head -c <bytes> <file> | wc -l';
@@ -815,7 +820,7 @@ test('records (S376, R2 O4): the check the README and --help give, run as they g
   const [h, ...recs] = lines(r.stdout);
   assert.equal(h.source.last_line_unterminated, true);
   writeFileSync(f, Buffer.concat([demo, demo.subarray(0, demo.indexOf(10) + 1)]));          // the writer finished it, and wrote one more
-  const count = (cmd) => Number(spawnSync('sh', ['-c', cmd], { encoding: 'utf8' }).stdout.trim()) + (h.source.last_line_unterminated ? 1 : 0);
+  const count = (cmd) => Number(inSh(cmd).stdout.trim()) + (h.source.last_line_unterminated ? 1 : 0);
   assert.notEqual(count(`wc -l < '${f}'`), recs.length, 'the plain wc -l check, on the file as it is now, does not balance: the case the live form is for');
   assert.equal(count(LIVE.replace('<bytes>', String(h.source.bytes)).replace('<file>', `'${f}'`)), recs.length, 'the live form balances');
   rmSync(d, { recursive: true });

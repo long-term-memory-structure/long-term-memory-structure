@@ -16,6 +16,7 @@ import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, r
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { closeToReading, DASH, NO_CLOSING, NO_SH, POWERSHELLS, powershell, quotedWord, reopen, sh, shellWord, slashed, WIN } from './platform.mjs';
 // A name that is not UTF-8 can be made on Linux only: APFS refuses the bytes, and NTFS names are UTF-16.
 const NO_RAW_NAMES = process.platform !== 'linux' && 'names that are not UTF-8 cannot be made here';
 // ltms runs below with the cache off (LTMS_CACHE unset), and any sieve in a directory of this file's own, removed at exit
@@ -33,6 +34,9 @@ function ltms(args, opts = {}) {
   const lines = r.stdout.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));   // --help prints text
   return { code: r.status, out: r.stdout, err: r.stderr, lines };
 }
+/** ltms as a function of sh that runs this build, and the environment it needs. */
+const LTMS_IN_SH = 'ltms() { "$LTMS_TEST_NODE" "$LTMS_TEST_CLI" "$@"; }';
+const inSh = (env = process.env) => ({ ...env, LTMS_TEST_NODE: process.execPath, LTMS_TEST_CLI: CLI });
 const tmp = () => mkdtempSync(join(tmpdir(), 'ltms-index-'));
 const rm = (d) => rmSync(d, { recursive: true, force: true });
 // the address prefix, recomputed: the name's first 8 code points, or agent- and the 8 after it (0.3.1, O9)
@@ -260,14 +264,14 @@ test('the walk: a session\'s own directory, set-aside copies and a pin directory
     const r = ltms(['index', p]);
     assert.equal(r.code, 0, r.err);
     const [c, ...lines] = r.lines;
-    assert.deepEqual(lines.map((l) => [relative(p, l.path), l.agents]), [[`other/${S4}.jsonl`, 0], [`${S2}.jsonl`, 0], [`${S1}.jsonl`, 2]]);
+    assert.deepEqual(lines.map((l) => [slashed(relative(p, l.path)), l.agents]), [[`other/${S4}.jsonl`, 0], [`${S2}.jsonl`, 0], [`${S1}.jsonl`, 2]]);
     assert.deepEqual(c.files, { given: 1, found: 10, read: 3, failed: 0, notConversation: 0, sessionParts: 5, setAside: 2, symlinks: 1 });
     assert.equal(c.files.read, c.files.found - c.files.failed - c.files.sessionParts - c.files.setAside);
     assert.deepEqual([c.pinStores, c.sessions], [1, 3]);
     assert.match(r.err, new RegExp(`ltms index: notice: '${join(p, 'pins').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}' holds PINS\\.log`));
     assert.match(r.err, /ltms index: 3 sessions in 10 files \(3 read, 0 failed; 5 in sessions' own directories and 2 set aside, not read\); 3 shown\.\n$/);
     // the pin directory given: its sessions listed (its PINS.log is the directory given's own)
-    assert.deepEqual(ltms(['index', join(p, 'pins')]).lines.slice(1).map((l) => relative(p, l.path)), [`pins/-proj/${S2}.jsonl`]);
+    assert.deepEqual(ltms(['index', join(p, 'pins')]).lines.slice(1).map((l) => slashed(relative(p, l.path))), [`pins/-proj/${S2}.jsonl`]);
     // a session's subagents directory given: its agent transcripts listed, by their agent- prefix
     assert.deepEqual(ltms(['index', join(p, S1, 'subagents')]).lines.slice(1).map((l) => l.p).sort(), ['agent-aaaa1111', 'agent-bbbb3333']);
   } finally { rm(dir); }
@@ -309,23 +313,23 @@ test('the walk: a directory given twice, or under another one given, counts its 
   } finally { rm(dir); }
 });
 
-test('the walk: under a session\'s own directory, a directory that cannot be listed makes that session\'s agents null and is a failure; a link to a session directory is counted, not followed, and its agents null', { skip: process.getuid?.() === 0 ? 'running as root, which can list any directory' : false }, () => {
+test('the walk: under a session\'s own directory, a directory that cannot be listed makes that session\'s agents null and is a failure; a link to a session directory is counted, not followed, and its agents null', { skip: NO_CLOSING }, () => {
   const { dir, p } = project();
   const locked = join(p, S1, 'subagents', 'workflows');
   try {
-    chmodSync(locked, 0o000);
+    closeToReading(locked);
     const r = ltms(['index', p]);
     assert.equal(r.code, 1);
     assert.equal(r.lines.slice(1).find((l) => basename(l.path) === `${S1}.jsonl`).agents, null);
     assert.equal(r.lines[0].files.failed, 1);
-    chmodSync(locked, 0o700);
+    reopen(locked, 0o700);
     const linked = join(dir, 'linked');
     mkdirSync(linked);
     cpSync(join(p, `${S2}.jsonl`), join(linked, `${S2}.jsonl`));
     symlinkSync(join(p, S1), join(linked, S2));
     const l = ltms(['index', linked]);
     assert.deepEqual([l.lines[0].files.symlinks, l.lines[1].agents], [1, null]);
-  } finally { chmodSync(locked, 0o700); rm(dir); }
+  } finally { reopen(locked, 0o700); rm(dir); }
 });
 
 test('the walk: a name that is not UTF-8 in a session\'s own directory is counted there, not failed', { skip: NO_RAW_NAMES }, () => {
@@ -380,7 +384,7 @@ test('paging: following next from --max 1 prints every session exactly once, in 
       if (next === null) { assert.equal(r.lines[0].left, 0); break; }
       const m = /^ltms index --skip (\d+) --max (\d+) (.+)$/.exec(next);
       assert.ok(m, next);
-      assert.equal(m[3], dir);
+      assert.equal(m[3], shellWord(dir));
       r = ltms(['index', '--skip', m[1], '--max', m[2], dir]);
     }
     assert.deepEqual(seen, all);
@@ -415,17 +419,20 @@ test('no path: the message gives the command with this directory\'s project fold
     const cfg = '-cfg', name = dir.replace(/[^A-Za-z0-9]/g, '-');
     mkdirSync(join(dir, cfg, 'projects', name), { recursive: true });
     const env = { ...process.env, CLAUDE_CONFIG_DIR: cfg };
+    // the folder in the projects directory, as a command names it: on Windows one quoted word, since PowerShell ends a
+    // word at its closing quote
+    const inProjects = (n) => (WIN ? quotedWord(join(cfg, 'projects', n)) : `'-cfg/projects'/${n}`), folder = inProjects(name);
     const ix = ltms(['index'], { cwd: dir, env });
-    assert.match(ix.err, new RegExp(`this directory's project folder is '-cfg/projects'/${name}: ltms index -- '-cfg/projects'/${name}$`, 'm'));
+    assert.ok(ix.err.endsWith(`this directory's project folder is ${folder}: ltms index ${DASH} ${folder}\n`), ix.err);
     const se = ltms(['search', 'word'], { cwd: dir, env });
-    assert.match(se.err, new RegExp(`ltms search -- 'word' '-cfg/projects'/${name}$`, 'm'));
+    assert.ok(se.err.endsWith(`ltms search ${DASH} 'word' ${folder}\n`), se.err);
     // the command as printed runs, from that directory, in sh
-    const cmd = /: (ltms index -- .*)$/m.exec(ix.err)[1];
-    const sh = spawnSync('sh', ['-c', `ltms() { "${process.execPath}" "${CLI}" "$@"; }; ${cmd}`], { encoding: 'utf8', cwd: dir, env });
-    assert.equal(sh.status, 0, sh.stderr);
+    const cmd = /: (ltms index .*)$/m.exec(ix.err)[1];
+    const ran = sh(`${LTMS_IN_SH}; ${cmd}`, { cwd: dir, env: inSh(env) });
+    assert.equal(ran.status, 0, ran.stderr);
     rmSync(join(dir, cfg, 'projects', name), { recursive: true });
     const gone = ltms(['index'], { cwd: dir, env });
-    assert.match(gone.err, /which does not exist; ls -- '-cfg\/projects' lists the project folders: ltms index -- '-cfg\/projects'\/<folder>$/m);
+    assert.ok(gone.err.endsWith(`which does not exist; ${WIN ? "ls '.\\-cfg\\projects'" : "ls -- '-cfg/projects'"} lists the project folders: ltms index ${DASH} ${inProjects('<folder>')}\n`), gone.err);
   } finally { rm(dir); }
 });
 
@@ -449,12 +456,14 @@ test('no content: no line of stdout or stderr holds a word planted in every text
   } finally { rm(dir); }
 });
 
-test('the printed commands (next, and the no-path message\'s) run as printed in sh, bash and fish for paths with a quote, a backslash, a trailing backslash, a space, a newline and a leading dash (one quoting rule, 0.1.2 known limit 9)', () => {
-  const shells = ['sh', 'bash', 'zsh', 'fish'].filter((s) => spawnSync('sh', ['-c', `command -v ${s}`]).status === 0);
+test('the printed commands (next, and the no-path message\'s) run as printed in sh, bash and fish for paths with a quote, a backslash, a trailing backslash, a space, a newline and a leading dash (one quoting rule, 0.1.2 known limit 9)', { skip: NO_SH }, () => {
+  const shells = ['sh', 'bash', 'zsh', 'fish'].filter((s) => sh(`command -v ${s}`).status === 0);
   assert.ok(shells.includes('sh') && shells.includes('bash'));
   const base = tmp();
   try {
-    for (const name of ["it's", 'back\\slash', 'trail\\', 'a b', 'new\nline', '-dash', '=eq', '%self']) {
+    // on Windows a name holds no backslash and no new line (there what PowerShell reads: $, a comma, @, a number), and the
+    // commands are run by PowerShell too
+    for (const name of ["it's", 'a b', '-dash', '=eq', '%self', ...(WIN ? ['$HOME', 'a,b', '@me', '007', `it${String.fromCharCode(0x2019)}s`] : ['back\\slash', 'trail\\', 'new\nline'])]) {
       const d = join(base, name);
       mkdirSync(d);
       writeFileSync(join(d, 'x.jsonl'), session([['x', 'ok']], '2026-03-01T00:00:00.000Z'));
@@ -467,9 +476,9 @@ test('the printed commands (next, and the no-path message\'s) run as printed in 
       assert.equal(hit.code, 0, hit.err);
       for (const [next, want] of [[first.lines[0].next, (lines) => lines.slice(1).map((l) => basename(l.path))], [hit.lines[0].next, (lines) => lines.filter((l) => l.k === 'file').map((l) => basename(l.path))]]) {
         assert.ok(next, name);
-        for (const shell of shells) {
-          const def = shell === 'fish' ? `function ltms; '${process.execPath}' '${CLI}' $argv; end; ` : `ltms() { "${process.execPath}" "${CLI}" "$@"; }; `;
-          const r = spawnSync(shell, ['-c', def + next], { encoding: 'utf8', cwd: base });
+        for (const shell of [...shells, ...(WIN ? POWERSHELLS : [])]) {
+          const r = POWERSHELLS.includes(shell) ? powershell(`function ltms { & $env:LTMS_TEST_NODE $env:LTMS_TEST_CLI @args }\n${next}`, { shell, cwd: base, env: inSh() })
+            : sh(shell === 'fish' ? `function ltms; '${process.execPath}' '${CLI}' $argv; end; ${next}` : `${LTMS_IN_SH}; ${next}`, { shell, cwd: base, env: inSh() });
           assert.equal(r.status, 0, `${shell} ${JSON.stringify(name)}: ${next}: ${r.stderr}`);
           const lines = r.stdout.split('\n').filter((l) => l).map((l) => JSON.parse(l));
           assert.deepEqual(want(lines), ['x.jsonl'], `${shell} ${JSON.stringify(name)}: ${next}`);
@@ -535,8 +544,8 @@ test('v2 (V-A8): the pin directory notice\'s command lists the sessions pinned t
   try {
     const r = ltms(['index', p]);
     const cmd = new RegExp(`To list the sessions pinned there, give it: (ltms index .*)$`, 'm').exec(r.err)[1];
-    const sh = spawnSync('sh', ['-c', `ltms() { "${process.execPath}" "${CLI}" "$@"; }; ${cmd}`], { encoding: 'utf8' });
-    assert.deepEqual(sh.stdout.split('\n').filter((l) => l.startsWith('{"k":"session"')).map((l) => basename(JSON.parse(l).path)), [`${S2}.jsonl`]);
+    const ran = sh(`${LTMS_IN_SH}; ${cmd}`, { env: inSh() });
+    assert.deepEqual(ran.stdout.split('\n').filter((l) => l.startsWith('{"k":"session"')).map((l) => basename(JSON.parse(l).path)), [`${S2}.jsonl`]);
     const all = ltms(['index', '--oldest', '--max', '0', p]).lines.slice(1).map((l) => l.path), seen = [];
     let x = ltms(['index', '--oldest', '--max', '1', p]);
     for (let i = 0; i < 10 && x.lines[0]; i++) {
@@ -567,7 +576,7 @@ test('v2 (V-A8): a summary after a second boundary is not the first boundary\'s'
   assert.deepEqual(lib.indexTranscript(doc).compactions, [{ boundary: 'L2', summary: null }, { boundary: 'L3', summary: 'L4' }]);
 });
 
-test('stdout closed early (| head -1): index stops quietly, exit 0', () => {
+test('stdout closed early (| head -1): index stops quietly, exit 0', { skip: NO_SH }, () => {
   const r = spawnSync('sh', ['-c', `"${process.execPath}" "${CLI}" index --max 0 "${FIX}" | head -1`], { encoding: 'utf8' });
   assert.equal(r.status, 0);
   assert.match(r.stdout, /^\{"k":"coverage"/);

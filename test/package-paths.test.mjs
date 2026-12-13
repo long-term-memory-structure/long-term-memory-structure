@@ -15,6 +15,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { slashed } from './platform.mjs';
 // ltms runs below with the cache off (LTMS_CACHE unset), and any sieve in a directory of this file's own, removed at exit
 { const { mkdtempSync: m, rmSync: r } = await import('node:fs'); const { tmpdir: d } = await import('node:os'); const c = m((await import('node:path')).join(d(), 'ltms-test-cache-')); process.env.XDG_CACHE_HOME = c; delete process.env.LTMS_CACHE; process.on('exit', () => r(c, { recursive: true, force: true })); }
 
@@ -342,7 +343,7 @@ test('the package: scripts.test names every test file in test/, without a glob, 
 test('the package: "files" is 0.0.5\'s, skills (0.2.0, the SKILL.md ltms skill prints) and the one vocabulary ltms shapes ships (0.3.0, named by its own name, so that no other file of vocab/ is packed): dist, skills, vocab/claude-code.docs.json, README.md, CHANGELOG.md and LICENSE (docs/ and test/ are not shipped)', () => {
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   assert.deepEqual(pkg.files, ['dist', 'skills', 'vocab/claude-code.docs.json', 'README.md', 'CHANGELOG.md', 'LICENSE']);
-  assert.deepEqual(readdirSync(join(root, 'skills'), { recursive: true }).sort(), ['ltms', 'ltms/SKILL.md'], 'skills/ holds the one SKILL.md');
+  assert.deepEqual(readdirSync(join(root, 'skills'), { recursive: true }).map(slashed).sort(), ['ltms', 'ltms/SKILL.md'], 'skills/ holds the one SKILL.md');
 });
 
 test('the package: the entry point "." imports nothing from Node: dist/index.js and every module it reaches import only each other', () => {

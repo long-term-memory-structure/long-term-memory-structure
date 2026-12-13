@@ -10,9 +10,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { homeEnv, NO_POWERSHELL, NO_SH, POWERSHELLS, powershell, quotedWord, sh, WIN } from './platform.mjs';
 // ltms runs below with the cache off (LTMS_CACHE unset), and any sieve in a directory of this file's own, removed at exit
 { const { mkdtempSync: m, rmSync: r } = await import('node:fs'); const { tmpdir: d } = await import('node:os'); const c = m((await import('node:path')).join(d(), 'ltms-test-cache-')); process.env.XDG_CACHE_HOME = c; delete process.env.LTMS_CACHE; process.on('exit', () => r(c, { recursive: true, force: true })); }
 
@@ -45,21 +46,26 @@ const shBlocks = (t) => [...t.matchAll(/```sh\n([\s\S]*?)```/g)].map((m) => m[1]
 /** The part of the body under a ## heading that starts with `head`. */
 const sectionOf = (t, head) => { const s = t.indexOf(`\n## ${head}`); assert.ok(s >= 0, head); const e = t.indexOf('\n## ', s + 1); return t.slice(s, e < 0 ? undefined : e); };
 
+/** The line that installs the skill in `dir` from PowerShell, which ltms skill gives beside sh's on Windows. */
+const psLine = (dir) => `$s = npx -y long-term-memory-structure@${MINOR} skill; if ($LASTEXITCODE -eq 0) { New-Item -ItemType Directory -Force ${quotedWord(dir)} > $null; [IO.File]::WriteAllText(${quotedWord(join(dir, 'SKILL.md'))}, ($s -join "\`n") + "\`n") }`;
+
 test('ltms skill prints skills/ltms/SKILL.md byte for byte (exit 0), and on stderr the line that installs it, with npx -y and the minor version', () => {
   const r = ltms(['skill']);
   assert.equal(r.code, 0, r.err);
   assert.equal(r.out, text());
   const want = `mkdir -p ~/.claude/skills/ltms && npx -y long-term-memory-structure@${MINOR} skill > ~/.claude/skills/ltms/SKILL.md.tmp && mv ~/.claude/skills/ltms/SKILL.md.tmp ~/.claude/skills/ltms/SKILL.md`;
   const env = { ...process.env }; delete env.CLAUDE_CONFIG_DIR;
-  assert.equal(ltms(['skill'], { env }).err, `ltms skill: to install it for Claude Code: ${want}\n`);
+  // on Windows sh is Git Bash's, and PowerShell has a line of its own
+  const inPowerShell = psLine(join(homedir(), '.claude', 'skills', 'ltms'));
+  assert.equal(ltms(['skill'], { env }).err, WIN ? `ltms skill: to install it for Claude Code, in Git Bash: ${want}\nltms skill: or in PowerShell: ${inPowerShell}\n` : `ltms skill: to install it for Claude Code: ${want}\n`);
   // the README gives the same line (one rule, two copies that must not disagree)
   assert.ok(readFileSync(join(root, 'README.md'), 'utf8').includes(`\n${want}\n`), 'the README\'s install line is not the one ltms skill prints');
-  for (const h of ['--help', '-h']) { const x = ltms(['skill', h], { env }); assert.equal(x.code, 0); assert.ok(x.out.includes(want), h); }
+  for (const h of ['--help', '-h']) { const x = ltms(['skill', h], { env }); assert.equal(x.code, 0); assert.ok(x.out.includes(want) && (!WIN || x.out.includes(inPowerShell)), h); }
   assert.equal(ltms(['skill', '-v']).out, `${VERSION}\n`);
   for (const a of ['--frob', 'extra']) { const x = ltms(['skill', a]); assert.deepEqual([x.code, x.out], [2, ''], a); assert.match(x.err, /^ltms skill: .*skill takes no arguments/); }
 });
 
-test('the install line runs as printed in sh, under the default directory and under a CLAUDE_CONFIG_DIR with a space, a quote or a leading dash: SKILL.md written whole, no temporary file left; a failed npx leaves the old copy', () => {
+test('the install line runs as printed in sh, under the default directory and under a CLAUDE_CONFIG_DIR with a space, a quote or a leading dash: SKILL.md written whole, no temporary file left; a failed npx leaves the old copy', { skip: NO_SH }, () => {
   const dir = tmp();
   try {
     const bin = join(dir, 'bin'); mkdirSync(bin);
@@ -68,18 +74,40 @@ test('the install line runs as printed in sh, under the default directory and un
     chmodSync(join(bin, 'npx'), 0o755);
     const home = join(dir, 'home'); mkdirSync(home);
     for (const config of [null, join(dir, 'it\'s a dir'), '-cfg']) {
-      const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` };
+      const env = { ...process.env, ...homeEnv(home), PATH: `${bin}${delimiter}${process.env.PATH}` };
       if (config === null) delete env.CLAUDE_CONFIG_DIR; else env.CLAUDE_CONFIG_DIR = config;
       const line = /: (mkdir .*)$/m.exec(ltms(['skill'], { env, cwd: dir }).err)[1];
-      const r = spawnSync('sh', ['-c', line], { encoding: 'utf8', env, cwd: dir });
+      const r = sh(line, { env, cwd: dir });
       assert.equal(r.status, 0, `${config}: ${line}: ${r.stderr}`);
-      const target = config === null ? join(home, '.claude', 'skills', 'ltms') : join(config.startsWith('/') ? config : join(dir, config), 'skills', 'ltms');
+      const target = config === null ? join(home, '.claude', 'skills', 'ltms') : join(isAbsolute(config) ? config : join(dir, config), 'skills', 'ltms');
       assert.equal(readFileSync(join(target, 'SKILL.md'), 'utf8'), text(), String(config));
       assert.deepEqual(readdirSync(target), ['SKILL.md'], String(config));
       // npx fails: the && stops before mv, and the copy installed before is whole
-      const f = spawnSync('sh', ['-c', line], { encoding: 'utf8', env: { ...env, STUB_FAIL: '1' }, cwd: dir });
+      const f = sh(line, { env: { ...env, STUB_FAIL: '1' }, cwd: dir });
       assert.notEqual(f.status, 0);
       assert.equal(readFileSync(join(target, 'SKILL.md'), 'utf8'), text(), `${config}: the old copy after a failed npx`);
+    }
+  } finally { rm(dir); }
+});
+
+test('on Windows: the line for PowerShell runs as printed in each PowerShell there is, under the default directory and under a CLAUDE_CONFIG_DIR with a space, a quote or a leading dash: SKILL.md written whole, its bytes the package\'s; a failed npx leaves the old copy', { skip: !WIN ? 'the line is given on Windows alone' : NO_POWERSHELL }, () => {
+  const dir = tmp();
+  try {
+    const bin = join(dir, 'bin'); mkdirSync(bin);
+    writeFileSync(join(bin, 'npx.cmd'), `@if defined STUB_FAIL (echo partial& exit /b 1)\r\n@if not "%*"=="-y long-term-memory-structure@${MINOR} skill" (echo stub npx: unexpected %*>&2& exit /b 3)\r\n@"${process.execPath}" "${CLI}" skill 2>nul\r\n`);
+    const home = join(dir, 'home'); mkdirSync(home);
+    for (const shell of POWERSHELLS) for (const config of [null, join(dir, 'it\'s a dir'), '-cfg']) {
+      const env = { ...process.env, ...homeEnv(home), PATH: `${bin}${delimiter}${process.env.PATH}` };
+      if (config === null) delete env.CLAUDE_CONFIG_DIR; else env.CLAUDE_CONFIG_DIR = config;
+      const target = config === null ? join(home, '.claude', 'skills', 'ltms') : join(isAbsolute(config) ? config : join(dir, config), 'skills', 'ltms');
+      rm(target);
+      const line = /or in PowerShell: (.*)$/m.exec(ltms(['skill'], { env, cwd: dir }).err)[1];
+      assert.equal(line, psLine(target));
+      const r = powershell(line, { shell, env, cwd: dir });
+      assert.equal(r.status, 0, `${shell}, ${config}: ${line}: ${r.stderr}`);
+      assert.equal(readFileSync(join(target, 'SKILL.md'), 'utf8'), text(), `${shell}, ${config}`);
+      powershell(line, { shell, env: { ...env, STUB_FAIL: '1' }, cwd: dir });
+      assert.equal(readFileSync(join(target, 'SKILL.md'), 'utf8'), text(), `${shell}, ${config}: the old copy after a failed npx`);
     }
   } finally { rm(dir); }
 });

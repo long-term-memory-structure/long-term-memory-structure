@@ -72,7 +72,8 @@ export interface PinOptions {
     /** how long to wait for a lock held by a running pin, in ms; default 30000 */
     lockWaitMs?: number;
     /** the platform whose rules apply; default `process.platform`. darwin and win32 compare paths without case; win32
-     *  retries a rename that fails with EPERM, EACCES or EBUSY, and fsyncs no directory */
+     *  retries a rename that fails with EPERM, EACCES or EBUSY, fsyncs no directory, makes no copy read-only, and gives the
+     *  commands of Windows' shells in its messages */
     platform?: string;
     /** called at each step of each file's write (the tests use it to stop a pin at a chosen step) */
     onStep?: (step: PinStep, rel: string) => void;

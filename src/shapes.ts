@@ -23,7 +23,7 @@
 // (the privacy seat's shapes.mjs), without its --census.
 
 import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
-import type { Dirent, Stats } from 'node:fs';
+import type { BigIntStats, Dirent } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 
@@ -345,7 +345,10 @@ export function collectFiles(paths: readonly string[]): ShapesFiles {
   const files = new Map<string, string>(), listed = new Set<string>(), again = new Set<string>();
   const failed: ShapesFailure[] = [], notUtf8: ShapesFiles['notUtf8'] = [];
   let symlinks = 0, special = 0;
-  const addFile = (p: string, st: Stats): void => { const id = `${st.dev}:${st.ino}`; if (!files.has(id)) files.set(id, p); };
+  // a file or a directory by its device and inode, as bigints: NTFS gives a file a number of 64 bits, and as JavaScript
+  // numbers, exact to 53, those of files made one after the other can be one, and all of them but one be passed over
+  const idOf = (st: BigIntStats): string => `${st.dev}:${st.ino}`;
+  const addFile = (p: string, st: BigIntStats): void => { const id = idOf(st); if (!files.has(id)) files.set(id, p); };
   // a depth-first walk per path given, with its own stack, in the order a recursive one takes: each entry in its
   // directory's order, a directory entered where it is met. `fresh`: the directory is listed for the first time in the
   // run, and its entries are counted; one listed before, under another path given, is walked again only to meet the
@@ -357,11 +360,11 @@ export function collectFiles(paths: readonly string[]): ShapesFiles {
    *  path given, its stat, which follows a symbolic link to the directory it names (a directory met under it is read by
    *  lstat: a link there is counted, never entered). A directory is known by its own device and inode, as search knows
    *  it, never by a link's. */
-  const enter = (d: string, entered: Set<string>, met: string | null, count: boolean, given?: Stats): void => {
-    let st: Stats;
+  const enter = (d: string, entered: Set<string>, met: string | null, count: boolean, given?: BigIntStats): void => {
+    let st: BigIntStats;
     if (given) st = given;
-    else try { st = lstatSync(d); } catch (e) { if (count) failed.push({ path: d, error: e }); return; }
-    const id = `${st.dev}:${st.ino}`;
+    else try { st = lstatSync(d, { bigint: true }); } catch (e) { if (count) failed.push({ path: d, error: e }); return; }
+    const id = idOf(st);
     if (entered.has(id)) { if (met !== null) again.add(met); return; }
     entered.add(id);
     const fresh = !listed.has(id);
@@ -371,8 +374,8 @@ export function collectFiles(paths: readonly string[]): ShapesFiles {
     stack.push({ d, id, entries, i: 0, fresh });
   };
   for (const p of paths) {
-    let st: Stats;
-    try { st = statSync(p); } catch (e) { failed.push({ path: p, error: e }); continue; }
+    let st: BigIntStats;
+    try { st = statSync(p, { bigint: true }); } catch (e) { failed.push({ path: p, error: e }); continue; }
     if (!st.isDirectory()) { addFile(p, st); continue; }
     const entered = new Set<string>();
     enter(p, entered, null, true, st);
@@ -388,7 +391,7 @@ export function collectFiles(paths: readonly string[]): ShapesFiles {
       else if (e.isDirectory()) enter(full, entered, `${top.id}/${name}`, top.fresh);
       else if (top.fresh && name.endsWith('.jsonl')) {
         if (!e.isFile()) special++;   // a FIFO (reading it would wait), a socket, a device: counted, never opened
-        else try { addFile(full, statSync(full)); } catch (x) { failed.push({ path: full, error: x }); }
+        else try { addFile(full, statSync(full, { bigint: true })); } catch (x) { failed.push({ path: full, error: x }); }
       }
     }
   }

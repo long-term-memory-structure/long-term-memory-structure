@@ -15,11 +15,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { closeSync, chmodSync, ftruncateSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, ftruncateSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
+import { closeToReading, DASH, homeEnv, NO_CLOSING, NO_FIFOS, NO_SH, permissionsOf, quotedWord, reopen, sh as inSh, shellWord as sh, WIN } from './platform.mjs';
 // A name that is not UTF-8 can be made on Linux only: APFS refuses the bytes, and NTFS names are UTF-16.
 const NO_RAW_NAMES = process.platform !== 'linux' && 'names that are not UTF-8 cannot be made here';
 // ltms runs below with the cache off (LTMS_CACHE unset), and any sieve in a directory of this file's own, removed at exit
@@ -816,15 +817,15 @@ function ltms(args, { cwd, env, node = [] } = {}) {
 /** `lines`: stdout read as JSON lines, when asked for (a help text is not JSON). */
 const withLines = (r) => Object.defineProperty(r, 'lines', { get: () => r.out.split('\n').filter((l) => l !== '').map((l) => JSON.parse(l)) });
 /** A command line the output gave (the coverage's next, a message's command), run by bash with ltms as this build. */
-function runCommandLine(line, opts = {}) {
-  const r = spawnSync('bash', ['-c', `ltms() { ${JSON.stringify(process.execPath)} ${JSON.stringify(CLI)} "$@"; }; ${line}`], { encoding: 'utf8', timeout: 60000, maxBuffer: 1 << 26, ...opts });
+function runCommandLine(line, { env = process.env, ...opts } = {}) {
+  const r = inSh(`ltms() { "$LTMS_TEST_NODE" "$LTMS_TEST_CLI" "$@"; }; ${line}`, { shell: 'bash', timeout: 60000, maxBuffer: 1 << 26, env: { ...env, LTMS_TEST_NODE: process.execPath, LTMS_TEST_CLI: CLI }, ...opts });
   return withLines({ code: r.status, out: r.stdout, err: r.stderr });
 }
 const tmp = () => mkdtempSync(join(tmpdir(), 'ltms-search-'));
 const rm = (...dirs) => { for (const d of dirs) if (d) rmSync(d, { recursive: true, force: true }); };
-/** A path as the command writes it into a command line: bare when it holds only letters, digits and _ . / : , + % @ = -
- *  (and does not start with -), else in single quotes. */
-const sh = (p) => (/^[A-Za-z0-9_.\/:,+%@=-]+$/.test(p) && !p.startsWith('-') ? p : `'${p.split("'").join("'\\''")}'`);
+/** A folder of $CLAUDE_CONFIG_DIR/projects as a command names it: the projects directory quoted when it must be, the name
+ *  after it bare; on Windows one quoted word, since PowerShell ends a word at its closing quote. */
+const inProjects = (config, name) => (WIN ? quotedWord(join(config, 'projects', name)) : `${sh(join(config, 'projects'))}/${name}`);
 const SEG = S.checkSearchSupport().segmenter;
 const DEFAULT_KINDS = ['input', 'summary', 'reply', 'thinking', 'call', 'result', 'system'];
 const uuidN = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -967,7 +968,7 @@ test('command: --max caps the turns printed (a file whose turns are all cut gets
     assert.deepEqual(runCommandLine(k.next).lines.slice(1), linesFor(exp, ['b', 'c', 'a', 'd']));
     // a query that starts with '-' is given after --, and next does the same
     const d = ltms(['search', '--max', '1', '--', `-${W}`, dir]).lines[0];
-    assert.equal(d.next, `ltms search --skip 1 --max 1 -- '-${W}' ${sh(dir)}`);
+    assert.equal(d.next, `ltms search --skip 1 --max 1 ${DASH} '-${W}' ${sh(dir)}`);
     assert.deepEqual(runCommandLine(d.next).lines.slice(1), linesFor(exp, order, 1, 1));
   } finally { rm(dir); }
 });
@@ -1057,7 +1058,7 @@ test("command: no path: the next command with this directory's project folder (u
   const home = tmp(), cwd = tmp(), config = tmp();
   try {
     const name = cwd.replace(/[^A-Za-z0-9]/g, '-');   // Claude Code's rule, one UTF-16 unit at a time
-    const env = { ...process.env, HOME: home };
+    const env = { ...process.env, ...homeEnv(home) };
     delete env.CLAUDE_CONFIG_DIR;
     let r = ltms(['search', W], { cwd, env });
     assert.deepEqual([r.code, r.out], [2, '']);
@@ -1076,7 +1077,7 @@ test("command: no path: the next command with this directory's project folder (u
     // $CLAUDE_CONFIG_DIR, when set, holds the projects
     mkdirSync(join(config, 'projects', name), { recursive: true });
     r = ltms(['search', W], { cwd, env: { ...env, CLAUDE_CONFIG_DIR: config } });
-    const folder = `${sh(join(config, 'projects'))}/${name}`;
+    const folder = inProjects(config, name);
     assert.equal(r.err, `ltms search: no path given. Give the transcripts' folder or files after the query; this directory's project folder is ${folder}: ltms search '${W}' ${folder}\n`);
     // a directory whose folder name is exactly 200 characters long is not cut; one of 201 is
     const at200 = join(cwd, 'd'.repeat(200 - name.length - 1)), long = join(cwd, 'd'.repeat(201 - name.length - 1));
@@ -1084,7 +1085,7 @@ test("command: no path: the next command with this directory's project folder (u
     mkdirSync(long);
     assert.deepEqual([at200.replace(/[^A-Za-z0-9]/g, '-').length, long.replace(/[^A-Za-z0-9]/g, '-').length], [200, 201]);
     r = ltms(['search', W], { cwd: at200, env });
-    assert.match(r.err, /This directory's project folder would be ~\/\.claude\/projects\/-.{199}, which does not exist;/);
+    assert.ok(r.err.includes(`This directory's project folder would be ~/.claude/projects/${at200.replace(/[^A-Za-z0-9]/g, '-')}, which does not exist;`), r.err);
     r = ltms(['search', W], { cwd: long, env });
     assert.equal(r.err, `ltms search: no path given. Give the transcripts' folder or files after the query. This directory's path is longer than 200 characters, so Claude Code cuts its folder's name and adds a hash: find the folder with ls ~/.claude/projects, then run ltms search '${W}' ~/.claude/projects/<folder>\n`);
   } finally { rm(home, cwd, config); }
@@ -1100,7 +1101,7 @@ test('command: the walk: a symbolic link named is followed, links met under a di
     const sorted = ['Q.jsonl', 'abc.jsonl', join('abc', 'x.jsonl'), 'abd.jsonl', 'z.jsonl', `${cp(0xe9)}.jsonl`];
     for (const n of [...sorted].reverse()) writeFileSync(join(A, n), session([[`${W} ${n.length}`, X]], null));
     writeFileSync(join(A, 'notes.txt'), session([[W, X]], null));   // not *.jsonl: not read
-    assert.equal(spawnSync('mkfifo', [join(A, 'pipe.jsonl')]).status, 0);   // not a regular file: not read (it would block)
+    if (!NO_FIFOS) assert.equal(spawnSync('mkfifo', [join(A, 'pipe.jsonl')]).status, 0);   // not a regular file: not read (it would block)
     writeFileSync(join(B, 'm.jsonl'), session([[W, X]], null));
     writeFileSync(join(out, 'o.jsonl'), session([[W, X]], null));
     writeFileSync(join(out, 'sub', 's.jsonl'), session([[W, X]], null));
@@ -1113,7 +1114,7 @@ test('command: the walk: a symbolic link named is followed, links met under a di
     assert.deepEqual(r.lines.filter((l) => l.k === 'file').map((l) => l.path), [join(base, 'Blink', 'm.jsonl'), ...sorted.map((n) => join(A, n))]);
     assert.deepEqual(r.lines[0].files, { given: 2, found: 7, read: 7, failed: 0, notConversation: 0, symlinks: 2 });
     assert.deepEqual(r.err.split('\n').filter((l) => l), [
-      'ltms search: warning: 2 symbolic links were met under the directories given and not followed (files.symlinks); 1 entry named .jsonl under the directories given is not a regular file, such as a pipe or a socket, and was not read.',
+      `ltms search: warning: 2 symbolic links were met under the directories given and not followed (files.symlinks)${NO_FIFOS ? '' : '; 1 entry named .jsonl under the directories given is not a regular file, such as a pipe or a socket, and was not read'}.`,
       'ltms search: 7 matching turns in 7 of 7 files (7 read, 0 failed); 7 shown.',
     ]);
     // each file once, by its real path: named twice, named through a link, and found under its directory
@@ -1124,8 +1125,7 @@ test('command: the walk: a symbolic link named is followed, links met under a di
   } finally { rm(base); }
 });
 
-test('command: a directory that cannot be read is reported and counted as failed (exit 1), and the rest is searched; a directory with no .jsonl file says so', (t) => {
-  if (process.getuid?.() === 0) { t.skip('running as root, which can read any directory'); return; }
+test('command: a directory that cannot be read is reported and counted as failed (exit 1), and the rest is searched; a directory with no .jsonl file says so', { skip: NO_CLOSING }, () => {
   const base = tmp(), locked = join(base, 'locked'), empty = join(base, 'nothing');
   try {
     mkdirSync(locked);
@@ -1133,17 +1133,17 @@ test('command: a directory that cannot be read is reported and counted as failed
     writeFileSync(join(base, 'ok.jsonl'), session([[W, X]], null));
     writeFileSync(join(locked, 'hidden.jsonl'), session([[W, X]], null));
     writeFileSync(join(empty, 'readme.txt'), 'no transcript here');
-    chmodSync(locked, 0o000);
+    closeToReading(locked);
     const r = ltms(['search', W, base, empty]);
     assert.equal(r.code, 1);
     assert.deepEqual(r.err.split('\n').filter((l) => l), [
-      `ltms search: cannot read the directory '${locked}': permission denied, so the files under it are not searched. Check its permissions with: ls -ld '${locked}'`,
+      `ltms search: cannot read the directory '${locked}': permission denied, so the files under it are not searched. Check its permissions with: ${permissionsOf(locked, 'directory')}`,
       `ltms search: warning: '${empty}' holds no .jsonl file at any depth, so nothing in it is searched. Claude Code keeps transcripts in ~/.claude/projects/<project>/<session>.jsonl.`,
       'ltms search: 1 matching turn in 1 of 2 files (1 read, 1 failed, as reported above); 1 shown.',
     ]);
     assert.deepEqual(r.lines[0].files, { given: 2, found: 2, read: 1, failed: 1, notConversation: 0, symlinks: 0 });
     assert.deepEqual(r.lines.filter((l) => l.k === 'file').map((l) => l.path), [join(base, 'ok.jsonl')]);
-  } finally { chmodSync(locked, 0o700); rm(base); }
+  } finally { reopen(locked, 0o700); rm(base); }
 });
 
 test('command: a file over a tenth of the heap limit is skipped and counted as failed, with the NODE_OPTIONS command, which reads it; a file at the limit is read', () => {
@@ -1165,9 +1165,11 @@ test('command: a file over a tenth of the heap limit is skipped and counted as f
     const sep = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
     const need = Math.ceil(((limit + 1) * 10) / 2 ** 30) * 1024;
     assert.equal(r.code, 1);
+    // NAME=value before a command is a POSIX shell's: on Windows the command is node's, with the program ltms runs
+    const command = WIN ? `node --max-old-space-size=${need} ${quotedWord(CLI)} search 'zqkthird' ${sh(over)}` : `NODE_OPTIONS=--max-old-space-size=${need} ltms search 'zqkthird' ${sh(over)}`;
     assert.deepEqual(r.err.split('\n').filter((l) => l), [
       `ltms search: warning: '${at}': 1 line could not be read as a JSON object of at most 1,000 levels (first: line 26) and was skipped.`,   // search-kinds' own L26
-      `ltms search: '${over}' is ${sep(limit + 1)} bytes, over the ${sep(limit)} this Node can search in one file (a tenth of its memory limit: reading it could run out of memory, which would stop the whole search and lose every hit), so it is skipped. To search it, give Node more memory: NODE_OPTIONS=--max-old-space-size=${need} ltms search 'zqkthird' ${sh(over)}`,
+      `ltms search: '${over}' is ${sep(limit + 1)} bytes, over the ${sep(limit)} this Node can search in one file (a tenth of its memory limit: reading it could run out of memory, which would stop the whole search and lose every hit), so it is skipped. To search it, give Node more memory: ${command}`,
       'ltms search: 1 matching turn in 1 of 2 files (1 read, 1 failed, as reported above); 1 shown.',
     ]);
     assert.deepEqual(r.lines[0].files, { given: 2, found: 2, read: 1, failed: 1, notConversation: 0, symlinks: 0 });
@@ -1176,6 +1178,9 @@ test('command: a file over a tenth of the heap limit is skipped and counted as f
     const more = ltms(['search', 'zqkthird', over], { env: { ...process.env, NODE_OPTIONS: `--max-old-space-size=${need}` } });
     assert.equal(more.code, 0, more.err);
     assert.deepEqual(more.lines[0].files, { given: 1, found: 1, read: 1, failed: 0, notConversation: 1, symlinks: 0 });
+    if (NO_SH) return;
+    const asPrinted = runCommandLine(command);
+    assert.deepEqual([asPrinted.code, asPrinted.lines[0].files.read], [0, 1], asPrinted.err);
   } finally { rm(dir); }
 });
 
@@ -1263,7 +1268,7 @@ test('command: every string an output line carries is a fixed word, a label, an 
   assert.equal(r.code, 0, r.err);
   const label = /^[\w.:+-]{1,64}$/, fileOf = new Map();
   // the address prefix, recomputed: the name's first 8 code points, or agent- and the 8 after it (0.3.1, O9)
-  const prefixOf = (path) => { const n = path.slice(path.lastIndexOf('/') + 1); return [...n].slice(0, n.startsWith('agent-') ? 14 : 8).join(''); };
+  const prefixOf = (path) => { const n = basename(path); return [...n].slice(0, n.startsWith('agent-') ? 14 : 8).join(''); };
   let hits = 0, entries = 0;
   for (const l of r.lines) {
     if (l.k === 'coverage') {
@@ -1272,7 +1277,7 @@ test('command: every string an output line carries is a fixed word, a label, an 
       continue;
     }
     if (l.k === 'file') {
-      assert.ok(l.path.startsWith(join(here, 'fixtures') + '/') && l.path.endsWith('.jsonl'), l.path);
+      assert.ok(l.path.startsWith(join(here, 'fixtures') + sep) && l.path.endsWith('.jsonl'), l.path);
       assert.equal(l.p, prefixOf(l.path));
       assert.ok(l.last === null || l.last === '(withheld)' || /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(l.last), l.last);
       fileOf.set(l.f, l);
@@ -1296,7 +1301,9 @@ test('command: every string an output line carries is a fixed word, a label, an 
 
 const HELP_005 = read('help-0.0.5.txt');   // `ltms --help` as 0.0.5 printed it (its build, run once; 9,026 bytes)
 test("help: ltms --help is 0.0.5's, with search's, index's, pin's, skill's, shapes' and records' usage lines and paragraphs more (each pointing to its own --help, after the stats fields in that order), pin's two sentences (DESIGN 4.5), the sentence on reading with search's, index's and shapes' walks, the index named apart from skeleton (0.2.0), and nothing else changed", () => {
-  const h = ltms(['--help']).out;
+  const printed = ltms(['--help']).out;
+  // on Windows every help ends with a paragraph on what differs there (test/windows.test.mjs holds it): the rest is this
+  const h = WIN ? printed.replace(/\nOn Windows: [\s\S]*$/, '') : printed;
   const usageLine = '  ltms search <query> <path>...   the turns that hold every word of the query\n';
   const start = h.indexOf('search finds the turns'), stop = h.indexOf('\n\n', start) + 2;
   assert.ok(start > 0 && h.includes(usageLine));
@@ -1350,7 +1357,7 @@ test("help: ltms --help is 0.0.5's, with search's, index's, pin's, skill's, shap
     .replace(...appends).replace(...reads)
     // 0.2.0: index tells files with one prefix apart by their path, so the sentence names skeleton and stats
     .replace('that get the same prefix cannot be told apart in one run of skeleton or stats\n(a warning names them): give them to separate runs.\n', 'that get the same prefix cannot be told apart in one run (a warning names\nthem): give them to separate runs.\n'), HELP_005);
-  for (const args of [['skeleton', '--help'], ['stats', '-h'], ['help']]) assert.equal(ltms(args).out, h, args.join(' '));
+  for (const args of [['skeleton', '--help'], ['stats', '-h'], ['help']]) assert.equal(ltms(args).out, printed, args.join(' '));
   // the usage errors print the usage with every command in it
   for (const l of [usageLine, indexUsageLine, pinUsageLine, skillUsageLine, shapesUsageLine, recordsUsageLine]) assert.ok(ltms([]).err.includes(l), l);
   assert.match(ltms(['skelton']).err, /^ltms: unknown command 'skelton'\. The commands are index, skeleton, stats, search, pin, skill, shapes and records\.\n/);
@@ -1507,7 +1514,7 @@ test('command: over every fixture, the coverage adds up: files counted apart, th
   const c = r.lines[0];
   const q = S.parseSearchQuery('the', { segmenter: SEG });
   // the address prefix, recomputed: the name's first 8 code points, or agent- and the 8 after it (0.3.1, O9)
-  const prefixOf = (path) => { const n = path.slice(path.lastIndexOf('/') + 1); return [...n].slice(0, n.startsWith('agent-') ? 14 : 8).join(''); };
+  const prefixOf = (path) => { const n = basename(path); return [...n].slice(0, n.startsWith('agent-') ? 14 : 8).join(''); };
   let objects = 0, notConversation = 0;
   const sum = { turns: 0, records: 0, hitFiles: 0, hitTurns: 0, hitRecords: 0, notSearched: {}, byKind: {} };
   const byPath = new Map();
@@ -1558,7 +1565,7 @@ test("command: a query holding a quote is echoed quoted for the shell, and its n
     writeFileSync(join(dir, 'one.jsonl'), session([[`it's ${W}`, X]], '2026-03-01T00:00:00.000Z'));
     writeFileSync(join(dir, 'two.jsonl'), session([[X, `so it's here`]], '2026-03-02T00:00:00.000Z'));
     const r = ltms(['search', '--max', '1', "it's", dir]);
-    assert.equal(r.lines[0].next, `ltms search --skip 1 --max 1 'it'\\''s' ${sh(dir)}`);
+    assert.equal(r.lines[0].next, `ltms search --skip 1 --max 1 ${quotedWord("it's")} ${sh(dir)}`);
     const ran = runCommandLine(r.lines[0].next);
     assert.equal(ran.code, 0, ran.err);
     assert.deepEqual([ran.lines[0].query, ran.lines[0].hits.turns, ran.lines[0].shown], [["it's"], 2, { skipped: 1, turns: 1, order: 'newest' }]);
@@ -1604,13 +1611,13 @@ test('command: an internal error inside search is reported by its kind and its p
   } finally { rm(dir); }
 });
 
-test('source: cli.ts holds ASCII only and no typed backslash-u escape, and imports nothing but node: built-ins, the parser, search, session (0.2.0), pin, the sieve cache (S366) and shapes (0.3.0)', () => {
+test('source: cli.ts holds ASCII only and no typed backslash-u escape, and imports nothing but node: built-ins, the parser, search, session (0.2.0), pin, the sieve cache (S366), shapes (0.3.0) and shell (the words of the commands it prints)', () => {
   const src = readFileSync(join(root, 'src', 'cli.ts'), 'utf8');
   assert.ok(!/[^\x00-\x7f]/.test(src), 'a character outside ASCII in src/cli.ts');
   assert.ok(!src.includes(BSL + 'u'), 'a typed backslash-u in src/cli.ts');
   for (const text of [src, readFileSync(CLI, 'utf8')]) {
     const specifiers = [...text.matchAll(/^\s*(?:import|export)\b[^;]*?\bfrom\s+['"]([^'"]+)['"]/gm)].map((m) => m[1]);
-    for (const s of specifiers) assert.ok(s.startsWith('node:') || s === './parser.js' || s === './search.js' || s === './session.js' || s === './pin.js' || s === './sieve-cache.js' || s === './shapes.js' || s === './records.js', s);
+    for (const s of specifiers) assert.ok(s.startsWith('node:') || s === './parser.js' || s === './search.js' || s === './session.js' || s === './pin.js' || s === './sieve-cache.js' || s === './shapes.js' || s === './records.js' || s === './shell.js', s);
     assert.ok(specifiers.includes('./search.js'));
   }
 });
@@ -1700,7 +1707,7 @@ test('command: next puts -- before a path that starts with -, and runs [C02]', (
     mkdirSync(join(base, '-dir'));
     writeFileSync(join(base, '-dir', 's.jsonl'), sessionWith([['zqvword one', 'x'], ['zqvword two', 'x']]));
     const c = ltms(['search', '--max', '1', '--', 'zqvword', '-dir'], { cwd: base }).lines[0];
-    assert.equal(c.next, "ltms search --skip 1 --max 1 -- 'zqvword' '-dir'");   // decision d
+    assert.equal(c.next, `ltms search --skip 1 --max 1 ${DASH} 'zqvword' '-dir'`);   // decision d
     assert.equal(runCommandLine(c.next, { cwd: base }).code, 0);
   } finally { rm(base); }
 });
@@ -1732,16 +1739,15 @@ test('command: a walked file whose responses were read from parent links counts 
   });
 });
 
-test('command: a directory given that cannot be listed: one message, not also "holds no .jsonl file" [C07]', (t) => {
-  if (process.getuid?.() === 0) { t.skip('running as root, which can read any directory'); return; }
+test('command: a directory given that cannot be listed: one message, not also "holds no .jsonl file" [C07]', { skip: NO_CLOSING }, () => {
   const base = tmp(), d = join(base, 'locked');
   try {
     mkdirSync(d);
-    chmodSync(d, 0o000);
+    closeToReading(d);
     const r = ltms(['search', 'zqvword', d]);
     assert.equal(r.code, 1);
     assert.doesNotMatch(r.err, /holds no \.jsonl file/);
-  } finally { chmodSync(d, 0o700); rm(base); }
+  } finally { reopen(d, 0o700); rm(base); }
 });
 
 test('command: the walk summary says "2 are workflow journals" [C08]', () => {
@@ -1756,7 +1762,7 @@ test("command: no path: the project folder writes a '.' of the directory's path 
   const base = tmp(), cwd = join(base, 'my.app');
   try {
     mkdirSync(cwd);
-    const env = { ...process.env, HOME: base };
+    const env = { ...process.env, ...homeEnv(base) };
     delete env.CLAUDE_CONFIG_DIR;
     const name = cwd.replace(/[^A-Za-z0-9]/g, '-');
     assert.ok(name.includes('-app') && !name.includes('.'));
@@ -1885,7 +1891,7 @@ test('command: a query that also names an existing path is searched when a path 
     mkdirSync(join(base, '-notes'));
     writeFileSync(join(base, '-notes', 'plan.txt'), 'invented');
     const dash = ltms(['search', '--', '-notes/plan.txt', 't'], { cwd: base });
-    assert.equal(dash.err.split('\n')[0], "ltms search: notice: the query '-notes/plan.txt' is also an existing path; it is searched for, in the paths after it. If it was meant as a path, the query comes first: ltms search -- '<query>' '-notes/plan.txt' t");
+    assert.equal(dash.err.split('\n')[0], `ltms search: notice: the query '-notes/plan.txt' is also an existing path; it is searched for, in the paths after it. If it was meant as a path, the query comes first: ltms search ${DASH} '<query>' '-notes/plan.txt' t`);
     // no path argument names an existing path: the query was left out, as before
     for (const args of [['notes/plan.txt'], ['notes/plan.txt', 'gone/dir']]) {
       const g = ltms(['search', ...args], { cwd: base });
@@ -1902,31 +1908,31 @@ test('command: the commands a message builds put -- before a query or a path tha
     writeFileSync(join(base, '-dir', 's.jsonl'), sessionWith([['zqvword -zqvdash', 'x']]));
     // the query has no word: the example names the path after --
     const noWord = ltms(['search', '--', '!!!', '-dir'], { cwd: base });
-    assert.equal(noWord.err, "ltms search: the query '!!!' has no word to search: it has no letter or digit. Give words, e.g. ltms search -- 'compaction summary' '-dir'\n");
+    assert.equal(noWord.err, `ltms search: the query '!!!' has no word to search: it has no letter or digit. Give words, e.g. ltms search ${DASH} 'compaction summary' '-dir'\n`);
     const ran = runCommandLine(noWord.err.trimEnd().slice(noWord.err.indexOf('e.g. ') + 5), { cwd: base });
     assert.equal(ran.code, 0, ran.err);
     // the misorder: the query starts with -
     const mis = ltms(['search', '--', '-zqvq', 'zqvword', '-dir'], { cwd: base });
-    assert.equal(mis.err, "ltms search: the query comes first, as one quoted argument, then the paths. Read as the query: '-zqvq'; as paths: 'zqvword' (no such file or directory), '-dir'. If the query is '-zqvq zqvword': ltms search -- '-zqvq zqvword' '-dir'\n");
+    assert.equal(mis.err, `ltms search: the query comes first, as one quoted argument, then the paths. Read as the query: '-zqvq'; as paths: 'zqvword' (no such file or directory), '-dir'. If the query is '-zqvq zqvword': ltms search ${DASH} '-zqvq zqvword' '-dir'\n`);
     assert.equal(runCommandLine(mis.err.trimEnd().slice(mis.err.lastIndexOf(': ltms search ') + 2), { cwd: base }).code, 0);
     // the query alone starts with -: -- all the same
     mkdirSync(join(base, 't'));
     const misQ = ltms(['search', '--', '-zqvq', 'zqvword', 't'], { cwd: base });
-    assert.equal(misQ.err, "ltms search: the query comes first, as one quoted argument, then the paths. Read as the query: '-zqvq'; as paths: 'zqvword' (no such file or directory), 't'. If the query is '-zqvq zqvword': ltms search -- '-zqvq zqvword' t\n");
+    assert.equal(misQ.err, `ltms search: the query comes first, as one quoted argument, then the paths. Read as the query: '-zqvq'; as paths: 'zqvword' (no such file or directory), 't'. If the query is '-zqvq zqvword': ltms search ${DASH} '-zqvq zqvword' t\n`);
     // no path, a query that starts with -: the project folder's command
-    const name = base.replace(/[^A-Za-z0-9]/g, '-'), env = { ...process.env, HOME: home };
+    const name = base.replace(/[^A-Za-z0-9]/g, '-'), env = { ...process.env, ...homeEnv(home) };
     delete env.CLAUDE_CONFIG_DIR;
     mkdirSync(join(home, '.claude', 'projects', name), { recursive: true });
     writeFileSync(join(home, '.claude', 'projects', name, 's.jsonl'), sessionWith([['a -zqvdash here', 'x']]));
     const noPath = ltms(['search', '--', '-zqvdash'], { cwd: base, env });
-    const command = `ltms search -- '-zqvdash' ~/.claude/projects/${name}`;
+    const command = `ltms search ${DASH} '-zqvdash' ~/.claude/projects/${name}`;
     assert.equal(noPath.err, `ltms search: no path given. Give the transcripts' folder or files after the query; this directory's project folder is ~/.claude/projects/${name}: ${command}\n`);
     const r = runCommandLine(command, { cwd: base, env });
     assert.deepEqual([r.code, r.lines[0].hits.turns], [0, 1], r.err);
   } finally { rm(base, home); }
 });
 
-test('command: run from a directory that no longer exists: no path is a usage error that says so (exit 2), with no stack trace [search 12]', () => {
+test('command: run from a directory that no longer exists: no path is a usage error that says so (exit 2), with no stack trace [search 12]', { skip: WIN && 'Windows does not remove a directory that a process is in' }, () => {
   const base = tmp(), gone = join(base, 'gone'), home = tmp();
   try {
     mkdirSync(gone);
@@ -2014,7 +2020,7 @@ test('command: a file under a walked directory whose name is not UTF-8 is report
   } finally { rm(dir); }
 });
 
-test('command: an entry named .jsonl that is not a regular file (a pipe) is not read, and one warning says so [search 14]', () => {
+test('command: an entry named .jsonl that is not a regular file (a pipe) is not read, and one warning says so [search 14]', { skip: NO_FIFOS }, () => {
   const dir = tmp();
   try {
     mkdirSync(join(dir, 'only'));
@@ -2186,7 +2192,7 @@ test("command: no path, with $CLAUDE_CONFIG_DIR holding a space: the project fol
     writeFileSync(join(config, 'projects', name, 's.jsonl'), session([[`${W} here`, X]], '2026-03-05T00:00:00.000Z'));
     const env = { ...process.env, CLAUDE_CONFIG_DIR: config };
     const r = ltms(['search', W], { cwd, env });
-    const folder = `'${join(config, 'projects')}'/${name}`;   // the path holds a space: single-quoted, the name after it bare
+    const folder = inProjects(config, name);   // the path holds a space: single-quoted
     assert.equal(r.code, 2);
     assert.equal(r.err, `ltms search: no path given. Give the transcripts' folder or files after the query; this directory's project folder is ${folder}: ltms search '${W}' ${folder}\n`);
     const ran = runCommandLine(`ltms search '${W}' ${folder}`, { cwd, env });
@@ -2248,19 +2254,19 @@ function windowRun(text, record, field, at) {
   try {
     const p = join(d, 'x.jsonl');
     writeFileSync(p, JSON.stringify(record) + '\n');
-    const r = spawnSync('bash', ['-c', `${cmd} '${p}' 1 '${JSON.stringify(field)}' ${at}`], { encoding: 'utf8' });
+    const r = inSh(`${cmd} '${p}' 1 '${JSON.stringify(field)}' ${at}`, { shell: 'bash' });
     return [r.status, r.stdout, r.stderr];
   } finally { rm(d); }
 }
 const WINDOW_TEXTS = () => [['--help', ltms(['search', '--help']).out], ['README', README()]];
 
-test('help and README: the window command at two (withheld) steps, the first one\'s other key null: the keys that lead to the string, never a TypeError (S358 last fix [8], adopted from the checker\'s V23)', { skip: process.platform === 'win32' && 'needs bash' }, () => {
+test('help and README: the window command at two (withheld) steps, the first one\'s other key null: the keys that lead to the string, never a TypeError (S358 last fix [8], adopted from the checker\'s V23)', { skip: NO_SH }, () => {
   for (const [where, text] of WINDOW_TEXTS()) {
     assert.deepEqual(windowRun(text, { a: { n: null, y: { q: 'x'.repeat(40) } } }, ['a', '(withheld)', '(withheld)'], 10), [0, 'keys here: ["y"]\n', ''], where);
   }
 });
 
-test('help and README: the window command at a (withheld) step whose other key is null, field going on with an index (search names indices below (withheld)): no TypeError (S358 last fix [8], adopted from the checker\'s V25)', { skip: process.platform === 'win32' && 'needs bash' }, () => {
+test('help and README: the window command at a (withheld) step whose other key is null, field going on with an index (search names indices below (withheld)): no TypeError (S358 last fix [8], adopted from the checker\'s V25)', { skip: NO_SH }, () => {
   for (const [where, text] of WINDOW_TEXTS()) {
     assert.deepEqual(windowRun(text, { a: { n: null, y: ['x'.repeat(40)] } }, ['a', '(withheld)', 0], 10), [0, 'keys here: ["y"]\n', ''], where);
   }

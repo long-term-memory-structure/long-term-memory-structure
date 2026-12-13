@@ -23,6 +23,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { validate, validateText } from './shapes-validate.mjs';
+import { NO_FIFOS, NO_LINKS, WIN } from './platform.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
@@ -1189,8 +1190,8 @@ test('shapes: --check says what is wrong in plain words, by the line and the fie
       ['a line of white space after the end line', text(R) + ' \n', [new RegExp(`line ${n + 1} is blank: the file ends with a blank line after its end line`)], 1],
       ['two blank lines after the end line', text(R) + '\n\n', [new RegExp(`lines ${n + 1} to ${n + 2} are blank: the file ends with blank lines after its end line, which ltms never writes; delete them\\.`)], 1],
       ['a blank line inside the report', text([...R.slice(0, p), '', ...R.slice(p)]), [new RegExp(`line ${f(p)} is blank\\.`), new RegExp(`the last line is not an end line that counts the report's ${n + 1} lines`)], 2],
-      ['a byte-order mark', BOM + text(R), [/line 1 starts with a byte-order mark \(U\+FEFF\), which ltms never writes: save the file as UTF-8 without one, or remove its first 3 bytes \(tail -c \+4 '[^']+' > <a new file>\)\./], 1],
-      ['CR LF', R.map((r) => r + '\r\n').join(''), [/the file's lines end with CR LF \(the first, line 1\), which ltms never writes: make them end with LF alone \(dos2unix '[^']+', or the line-ending setting of the editor that saved it\)\./], 1],
+      ['a byte-order mark', BOM + text(R), [/line 1 starts with a byte-order mark \(U\+FEFF\), which ltms never writes: save the file as UTF-8 without one, or remove its first 3 bytes \((.*)tail -c \+4 '[^']+' > <a new file>\)\./], 1],
+      ['CR LF', R.map((r) => r + '\r\n').join(''), [/the file's lines end with CR LF \(the first, line 1\), which ltms never writes: make them end with LF alone \((.*)dos2unix '[^']+', or the line-ending setting of the editor that saved it\)\./], 1],
       ['a byte-order mark and CR LF', BOM + R.map((r) => r + '\r\n').join(''), [/line 1 starts with a byte-order mark/, /the file's lines end with CR LF/], 2],
     ];
     for (const [what, t, messages, count] of cases) {
@@ -1198,7 +1199,11 @@ test('shapes: --check says what is wrong in plain words, by the line and the fie
       writeFileSync(file, t);
       const r = shapes(['--check', file]);
       assert.deepEqual([r.code, r.out], [1, ''], `${what}: ${r.err}`);
-      for (const m of messages) assert.match(r.err, m, `${what}: ${r.err}`);
+      for (const m of messages) {
+        const at = m.exec(r.err);
+        assert.ok(at, `${what}: ${r.err}`);
+        if (at.length > 1) assert.equal(at[1], WIN ? 'in Git Bash: ' : '', `${what}: whose the command is, on Windows alone`);
+      }
       assert.match(r.err, new RegExp(`: ${count} ${count === 1 ? 'problem' : 'problems'}; do not send it as it is\\.\\n$`), `${what}: ${r.err}`);
       assert.doesNotMatch(r.err, / its [a-z. ]+ is not in the report's language|not an object is|line kind is not in/, `${what}: no message of the old wording: ${r.err}`);
       assert.ok(!r.err.includes('zq7canary') && !r.err.includes('"zq"'), `${what}: no text of the report in the message`);
@@ -1580,8 +1585,7 @@ test("shapes --unlisted: the closing line states the names and the values listed
 // fails is now a failure: exit 1, one line saying the output was cut and how many of its lines were written, and no
 // closing line, which is printed only once every line was written. The reader that stops is made here without a race:
 // a FIFO whose read end is closed before ltms starts, or one this test reads from and closes after a known count of bytes.
-const NO_FIFOS_HERE = process.platform === 'win32' && 'no FIFOs on win32';
-test('shapes: a write to stdout that fails (a reader that stopped before the end, a full disk) gives exit 1 and a line saying the output was cut and how many of its lines were written, and no closing line; the closing line is printed once every line is written', { skip: NO_FIFOS_HERE }, async () => {
+test('shapes: a write to stdout that fails (a reader that stopped before the end, a full disk) gives exit 1 and a line saying the output was cut and how many of its lines were written, and no closing line; the closing line is printed once every line is written', { skip: NO_FIFOS }, async () => {
   const dir = tmp();
   try {
     let fifos = 0;
@@ -1711,7 +1715,7 @@ test("shapes: a file whose first line is a report's or an --unlisted list's is n
 // passed over without a word, where search counts it in its warning line and the symbolic links met beside it are
 // counted; alone in its folder, the warning said only that no .jsonl file was found. Such entries are now counted in a
 // warning, each once (a folder given twice is read once), and the no-file warning gives them, as search's does.
-test("shapes: an entry named .jsonl under a directory that is not a regular file (a FIFO, a socket) is counted in a warning, as search counts it, each once, and not read; when it is all there is, the no-file warning gives it", { skip: NO_FIFOS_HERE }, async () => {
+test("shapes: an entry named .jsonl under a directory that is not a regular file (a FIFO, a socket) is counted in a warning, as search counts it, each once, and not read; when it is all there is, the no-file warning gives it", { skip: NO_FIFOS }, async () => {
   const dir = tmp();
   const { createServer } = await import('node:net');
   const server = createServer();
@@ -2108,7 +2112,7 @@ test("shapes (0.3.1, k17): its messages that call an error a bug in ltms (outsid
 // directory was known by the link's own device and inode, where search knows the directory's (stat). A directory met
 // again under it was not counted (search counts it), and the directory given also as itself was listed twice, each entry
 // of it counted twice. A path given is now known by its directory's device and inode, as search knows it.
-test('shapes (0.3.1, k15): a path given through a symbolic link is known by its directory\'s device and inode, as search knows it: a directory met again under it is counted, and the directory given also as itself is listed once (a stubbed stat)', () => {
+test('shapes (0.3.1, k15): a path given through a symbolic link is known by its directory\'s device and inode, as search knows it: a directory met again under it is counted, and the directory given also as itself is listed once (a stubbed stat)', { skip: NO_LINKS }, () => {
   const dir = tmp();
   try {
     const A = join(dir, 'A'), loop = join(A, 'loop'), link = join(dir, 'link');
@@ -2134,6 +2138,7 @@ test('shapes (0.3.1, k15): a path given through a symbolic link is known by its 
     const s = run('search', ['zqvword', link], join(link, 'loop'));
     assert.deepEqual(warningsOf(s.stderr, 'search'), [`ltms search: warning: ${AGAIN_WORDS(1)}.`]);
   } finally { rm(dir); }
+  if (NO_FIFOS) return;
   // the directory given through a link and as itself: listed once, so its entry that is not a regular file counts once
   const d2 = tmp();
   try {

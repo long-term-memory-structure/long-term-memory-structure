@@ -27,6 +27,7 @@ import { checkSearchSupport, parseSearchQuery, searchTranscript, sieveMayHold, s
 import { openSieveCache, sieveKey } from './sieve-cache.js';
 import { indexTranscript } from './session.js';
 import { checkPin, claudeConfigDir, isSweepShaped, pinPaths, projectPinReaches } from './pin.js';
+import { dashFor as dashAmong, givenPath, givenPaths, quoted as quotedWord, shellWord as wordOf, windowsPath } from './shell.js';
 import { applyAllow, inapplicableSubKinds, buildReport, checkReport, collectFiles, listBytes, loadVocabulary, readShapes, reviewLines, reviewTotals, shapesLanguage, writeReport, ShapesUsageError, SHAPES_FLOOR, SHAPES_MAX_LINE, SHAPES_MIN_FLOOR, SHAPES_NAMES_PER_PATH } from './shapes.js';
 import { writeRecords, RecordsLineTooLong, RECORD_KINDS } from './records.js';
 /** The issues of ltms's repository, package.json's bugs.url (the tests hold the two equal), written here once: where a
@@ -35,6 +36,20 @@ const ISSUES = 'https://github.com/long-term-memory-structure/long-term-memory-s
 /** The words of every message that calls an error a bug in ltms, with where to report it: each such message takes them
  *  from here, so none can leave the place out (S375's known issue k17). */
 const A_BUG = `a bug in ltms (report it at ${ISSUES}; an issue there is public)`;
+/** Whether ltms runs on Windows: the commands its messages give are then for Git Bash and PowerShell (shell.ts). */
+const WIN = process.platform === 'win32';
+/** What every help ends with on Windows: what ltms reads itself there (shell.ts's givenPaths), and whose the other
+ *  commands it names are. */
+const ON_WINDOWS = `
+On Windows: a ~ that starts a path is your home directory, and a * or ? in a
+path's last part stands for the names it matches: ltms reads both itself, since
+most shells there leave them to the program. The commands above that are not
+ltms's, node's or npx's (sed, cut, head, wc, mkdir, mv) are Git Bash's. Windows
+PowerShell 5.1 drops the double quotes inside an argument, and writes UTF-16
+where > is given: use Git Bash there, or PowerShell 7.4 or later.
+`;
+/** A command's help, with that paragraph on Windows. */
+const help = (text) => (WIN ? text + ON_WINDOWS : text);
 const USAGE = `Usage:
   ltms index <path>...            one JSON line per session, newest first
   ltms skeleton <file.jsonl>...   one JSON line per turn and per tool call
@@ -47,7 +62,7 @@ const USAGE = `Usage:
   ltms --help                     show the help, with every output field
   ltms --version                  show the version
 `;
-const HELP = `Long-Term Memory Structure: an index of Claude Code transcripts,
+const HELP = help(`Long-Term Memory Structure: an index of Claude Code transcripts,
 without their content.
 
 ${USAGE}
@@ -229,7 +244,7 @@ https://github.com/long-term-memory-structure/long-term-memory-structure
 
 Exit status: 0 when every file was processed, 1 when a file could not be read
 or processed, 2 on a usage error.
-`;
+`);
 const TRANSCRIPTS_HINT = 'Claude Code keeps transcripts in ~/.claude/projects/<project>/<session>.jsonl.';
 const h12 = (s) => createHash('sha256').update(s).digest('hex').slice(0, 12);
 const pad3 = (n) => String(n).padStart(3, '0');
@@ -728,10 +743,12 @@ function cannotRead(cmd, file, e) {
     const code = e?.code;
     if (code === 'ENOENT')
         return `ltms ${cmd}: cannot read '${file}': no such file or directory. Check the path. ${TRANSCRIPTS_HINT}`;
-    if (code === 'EISDIR')
-        return `ltms ${cmd}: '${file}' is a directory. Pass the .jsonl files inside it, e.g. ltms ${cmd}${dashFor([file])} ${q(file.replace(/\/+$/, ''))}/*.jsonl`;
+    if (code === 'EISDIR') {
+        const all = WIN ? q(`${file.replace(/[\\/]+$/, '')}${sep}*.jsonl`) : `${q(file.replace(/\/+$/, ''))}/*.jsonl`; // on Windows ltms reads the * itself (givenPaths)
+        return `ltms ${cmd}: '${file}' is a directory. Pass the .jsonl files inside it, e.g. ltms ${cmd}${dashFor([file])} ${all}`;
+    }
     if (code === 'EACCES' || code === 'EPERM')
-        return `ltms ${cmd}: cannot read '${file}': permission denied. Check its permissions with: ls -l${dashFor([file])} ${q(file)}`;
+        return `ltms ${cmd}: cannot read '${file}': permission denied. Check its permissions with: ${WIN ? `icacls ${windowsPath(file)}` : `ls -l${dashFor([file])} ${q(file)}`}`;
     if (code === 'ERR_STRING_TOO_LONG')
         return `ltms ${cmd}: cannot read '${file}': the file is too large to load as one string (the limit is about 512 MB).`;
     // Node's own words hold the path as given, raw: its controls escaped as the path's are, so a newline cannot split the
@@ -764,12 +781,14 @@ function internalError(e) {
     const frame = stack.split('\n').map((l) => /^\s+at .*?([^()\s/\\]+\.js):(\d+):\d+\)?$/.exec(l)).find((m) => m !== null && /^(?:cli|parser|pin|records|search|session|shapes)\.js$/.test(m[1]));
     return frame ? `${kind} at ${frame[1]}:${frame[2]}` : kind;
 }
+/** Two paths that name one place (on Windows without case, as the disk reads them). */
+const samePath = (a, b) => (WIN ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b));
 /** Files that get one address prefix cannot be told apart in one run's output: say so, naming them. */
 function prefixCollisions(cmd, files) {
     const byPrefix = new Map();
     for (const f of files) {
         const p = prefixOf(f), l = byPrefix.get(p) ?? [];
-        if (!l.some((x) => resolve(x) === resolve(f)))
+        if (!l.some((x) => samePath(x, f)))
             l.push(f); // the same file twice is not a collision
         byPrefix.set(p, l);
     }
@@ -856,7 +875,7 @@ const CLITIC_EXAMPLE = {
     Arabic: [cp(0x643, 0x62a, 0x627, 0x628), cp(0x648, 0x627, 0x644, 0x643, 0x62a, 0x627, 0x628)],
     Hangul: [cp(0xd559, 0xad50), cp(0xd559, 0xad50, 0xc5d0, 0xc11c)],
 };
-const SEARCH_HELP = `ltms search <query> <path>...
+const SEARCH_HELP = help(`ltms search <query> <path>...
 
 Finds the turns of Claude Code transcripts that hold every word of the
 query, and prints where they are: addresses, key paths and offsets, never
@@ -1032,18 +1051,12 @@ A hit line, one per matching turn, in the order of its file's turns:
 
 Exit status: 0 when every file was read (no hit is still 0), 1 when a file
 or a directory could not be read or was too large, 2 on a usage error.
-`;
-/** A word of a printed command, read the same by sh, bash, zsh and fish: its text in single quotes, with every ' and
- *  every backslash written outside them, as backslash-quote and backslash-backslash. (0.1.2 left a backslash inside the
- *  quotes, where fish reads backslash-backslash and backslash-quote as escapes.) The one copy of this rule, but pin.ts's
- *  own for the notices its library builds. */
-const quoted = (s) => `'${s.replace(/['\\]/g, (c) => `'${BS}${c}'`)}'`;
-/** A word the shell reads as itself, else the word quoted. It never starts with '-' (an option), '=' (zsh looks the rest
- *  up as a command) or '%' (fish reads %self as its process id). */
-const shellWord = (s) => (/^[A-Za-z0-9_.\/:,+@][A-Za-z0-9_.\/:,+%@=-]*$/.test(s) ? s : quoted(s));
-/** ' --' when one of the words a command line ends with (the query, the paths) starts with '-': after --, it is not
- *  read as an option. */
-const dashFor = (words) => (words.some((w) => w.startsWith('-')) ? ' --' : '');
+`);
+/** shell.ts's rules for the words of a printed command, for this platform: a word quoted; a word as it is when the shell
+ *  reads it as itself, else quoted; and the -- that goes before words that start with '-'. */
+const quoted = (s) => quotedWord(s);
+const shellWord = (s) => wordOf(s);
+const dashFor = (words) => dashAmong(words);
 /** The search command for these settings, with `extra` options, the query quoted, and the paths given (or `paths`). */
 function searchCommand(s, extra, paths = s.paths) {
     const all = s.kinds.size === SEARCH_KINDS.length;
@@ -1054,11 +1067,12 @@ function searchCommand(s, extra, paths = s.paths) {
 /** "a", "a and b", "a, b and c". */
 const listed = (xs, and = 'and') => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} ${and} ${xs[xs.length - 1]}`);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-/** <config>/projects, where <config> is $CLAUDE_CONFIG_DIR or ~/.claude: as a command line writes it, and as a path. */
+/** <config>/projects, where <config> is $CLAUDE_CONFIG_DIR or ~/.claude: as a command line writes it, and as a path; and
+ *  a folder in it as a command line writes it (on Windows one quoted word: PowerShell ends a word at its closing quote). */
 function projectsDir() {
     const config = claudeConfigDir(); // the rule's one copy, in pin.ts
-    const raw = join(config.path, 'projects');
-    return { base: config.fromEnv ? shellWord(raw) : '~/.claude/projects', raw };
+    const raw = join(config.path, 'projects'), base = config.fromEnv ? shellWord(raw) : '~/.claude/projects';
+    return { base, raw, folderIn: (name) => (WIN && config.fromEnv ? quoted(`${raw}${sep}${name}`) : `${base}/${name}`) };
 }
 /** The current directory's project folder, by Claude Code's rule: under <config>/projects, the directory's path with
  *  every UTF-16 unit outside A-Z, a-z and 0-9 written as '-'. A name longer than 200 characters is cut and given a
@@ -1071,8 +1085,8 @@ function projectFolder() {
     catch {
         return null;
     }
-    const name = cwd.replace(/[^A-Za-z0-9]/g, '-'), { base, raw } = projectsDir();
-    return { base, folder: `${base}/${name}`, real: join(raw, name), long: name.length > 200 };
+    const name = cwd.replace(/[^A-Za-z0-9]/g, '-'), { raw, folderIn } = projectsDir();
+    return { folder: folderIn(name), real: join(raw, name), long: name.length > 200 };
 }
 const isDirectory = (path) => { try {
     return statSync(path).isDirectory();
@@ -1082,21 +1096,21 @@ catch {
 } };
 /** ' --' when the projects directory, as a command line writes it, would be read as an option: a relative
  *  $CLAUDE_CONFIG_DIR that starts with '-'. */
-const projectsDash = () => (projectsDir().raw.startsWith('-') ? ' --' : '');
+const projectsDash = () => dashFor([projectsDir().raw]);
 /** The message for a command given no path (search, after its query; index): the next command, with this directory's
  *  project folder when it exists. */
 function noPathMessage(cmd, query) {
-    const p = projectFolder(), { base } = projectsDir(), lead = projectsDash();
+    const p = projectFolder(), { base, raw, folderIn } = projectsDir(), lead = projectsDash();
     const words = query === undefined ? [] : [query];
-    const run = `ltms ${cmd}${dashFor(words) || lead}${words.map((w) => ` ${quoted(w)}`).join('')}`, ls = `ls${lead} ${base}`;
+    const run = `ltms ${cmd}${dashFor(words) || lead}${words.map((w) => ` ${quoted(w)}`).join('')}`, ls = WIN && claudeConfigDir().fromEnv ? `ls ${windowsPath(raw)}` : `ls${lead} ${base}`;
     const head = `ltms ${cmd}: no path given. Give the transcripts' folder or files${query === undefined ? '' : ' after the query'}`;
     if (!p)
-        return `${head}. The current directory no longer exists, so its project folder cannot be named; ${ls} lists the project folders: ${run} ${base}/<folder>`;
+        return `${head}. The current directory no longer exists, so its project folder cannot be named; ${ls} lists the project folders: ${run} ${folderIn('<folder>')}`;
     if (p.long)
-        return `${head}. This directory's path is longer than 200 characters, so Claude Code cuts its folder's name and adds a hash: find the folder with ${ls}, then run ${run} ${base}/<folder>`;
+        return `${head}. This directory's path is longer than 200 characters, so Claude Code cuts its folder's name and adds a hash: find the folder with ${ls}, then run ${run} ${folderIn('<folder>')}`;
     if (isDirectory(p.real))
         return `${head}; this directory's project folder is ${p.folder}: ${run} ${p.folder}`;
-    return `${head}. This directory's project folder would be ${p.folder}, which does not exist; ${ls} lists the project folders: ${run} ${base}/<folder>`;
+    return `${head}. This directory's project folder would be ${p.folder}, which does not exist; ${ls} lists the project folders: ${run} ${folderIn('<folder>')}`;
 }
 /** A path argument that names nothing (statSync: ENOENT or ENOTDIR). */
 function missing(path) {
@@ -1220,10 +1234,10 @@ function readSearchArgs(args) {
         return usage(`unknown option '${a}'. The options are ${SEARCH_OPTIONS}; put -- before a query or a path that starts with '-'.`);
     }
     if (!positional.length) {
-        const p = projectFolder(), folder = p && !p.long && isDirectory(p.real) ? p.folder : `${projectsDir().base}/<project>`;
+        const p = projectFolder(), folder = p && !p.long && isDirectory(p.real) ? p.folder : projectsDir().folderIn('<project>');
         return usage(`no query given. The query comes first, as one quoted argument, then the transcripts' folder or files: ltms search${projectsDash()} 'compaction summary' ${folder}`);
     }
-    const [query, ...paths] = positional;
+    const [query, ...given] = positional, paths = givenPaths(given);
     const wrong = misorder(query, paths);
     if (wrong) {
         err(wrong);
@@ -1284,6 +1298,9 @@ function searchNotices(q, s) {
 /** A name's bytes as text: printable ASCII as it is, every other byte (and the backslash) as backslash, x and two hex
  *  digits. */
 const escapedName = (b) => [...b].map((x) => (x >= 0x20 && x < 0x7f && x !== 0x5c ? String.fromCharCode(x) : `${BS}x${x.toString(16).padStart(2, '0')}`)).join('');
+/** The end of the message on a name that is not UTF-8: the command that shows it. On Windows, where a name is UTF-16 and
+ *  one that is not whole gives such bytes, Git Bash's ls and PowerShell's both list it. */
+const showsNames = (d) => (WIN ? `ls ${windowsPath(d)} lists it` : `ls -b${dashFor([d])} ${q(d)} shows the name`);
 /** A directory's entries by their bytes (shapes' listBytes: the three commands list a directory alike), in the
  *  listing's order (on Unix, libuv sorts the names by their bytes). */
 const namedEntries = (d) => listBytes(d).map((e) => { const name = e.name.toString('utf8'); return { e, name, valid: Buffer.from(name, 'utf8').equals(e.name) }; });
@@ -1383,7 +1400,7 @@ function walkPaths(wk, paths, classify = false) {
                 failedDirs.add(here);
                 const code = e?.code;
                 err(code === 'EACCES' || code === 'EPERM'
-                    ? `ltms ${wk.cmd}: cannot read the directory '${d}': permission denied, so the files under it are not ${wk.done}. Check its permissions with: ls -ld${dashFor([d])} ${q(d)}`
+                    ? `ltms ${wk.cmd}: cannot read the directory '${d}': permission denied, so the files under it are not ${wk.done}. Check its permissions with: ${WIN ? `icacls ${windowsPath(d)}` : `ls -ld${dashFor([d])} ${q(d)}`}`
                     : `ltms ${wk.cmd}: cannot read the directory '${d}': ${e?.message ?? String(e)}; the files under it are not ${wk.done}.`);
                 failed++;
                 continue;
@@ -1432,7 +1449,7 @@ function walkPaths(wk, paths, classify = false) {
                         continue; // reached again through another argument: reported and counted once
                     notUtf8.add(key);
                     const what = isDir ? `the directory '${join(d, escapedName(e.name))}'` : `'${join(d, escapedName(e.name))}'`;
-                    err(`ltms ${wk.cmd}: cannot read ${what} (the bytes of its name that are not printable ASCII written as ${BS}xHH): its name is not valid UTF-8, and ltms reads paths as text, so ${isDir ? 'the files under it are' : 'it is'} not ${wk.done}. Give it a UTF-8 name to ${wk.cmd} it; ls -b${dashFor([d])} ${q(d)} shows the name.`);
+                    err(`ltms ${wk.cmd}: cannot read ${what} (the bytes of its name that are not printable ASCII written as ${BS}xHH): its name is not valid UTF-8, and ltms reads paths as text, so ${isDir ? 'the files under it are' : 'it is'} not ${wk.done}. Give it a UTF-8 name to ${wk.cmd} it; ${showsNames(d)}.`);
                     failed++;
                     continue;
                 }
@@ -1488,8 +1505,9 @@ function walkPaths(wk, paths, classify = false) {
     const seen = new Set(), files = [];
     for (const f of all) {
         let real;
+        // on Windows the native one, which gives the name as the disk has it: two spellings that differ in case are one file
         try {
-            real = realpathSync(f.path);
+            real = (WIN ? realpathSync.native : realpathSync)(f.path);
         }
         catch {
             real = resolve(f.path);
@@ -1513,11 +1531,12 @@ function walkPaths(wk, paths, classify = false) {
     const specials = [...special].filter((x) => !warnedPipes.has(x)).length;
     return { files, failed, symlinks: links.size, special: specials, again: again.size, parts: parts.size, setAside: setAside.size, pinStores: [...pinStores.values()], agents, listed };
 }
-/** A file too large to read within this Node's memory: skipped, with the command that gives Node enough. */
+/** A file too large to read within this Node's memory: skipped, with the command that gives Node enough (on Windows this
+ *  program run by node: NAME=value before a command is a POSIX shell's, not PowerShell's). */
 function tooLarge(wk, file, size, limit) {
     const bytes = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
     const need = Math.ceil((size * SEARCH_HEAP_SHARE) / 2 ** 30) * 1024;
-    return `ltms ${wk.cmd}: '${file}' is ${bytes(size)} bytes, over the ${bytes(limit)} this Node can ${wk.cmd} in one file (a tenth of its memory limit: reading it could run out of memory, which would stop ${wk.whole} and lose ${wk.lost}), so it is skipped. To ${wk.cmd} it, give Node more memory: NODE_OPTIONS=--max-old-space-size=${need} ${wk.again([file])}`;
+    return `ltms ${wk.cmd}: '${file}' is ${bytes(size)} bytes, over the ${bytes(limit)} this Node can ${wk.cmd} in one file (a tenth of its memory limit: reading it could run out of memory, which would stop ${wk.whole} and lose ${wk.lost}), so it is skipped. To ${wk.cmd} it, give Node more memory: ${WIN ? wk.again([file]).replace(/^ltms/, () => `node --max-old-space-size=${need} ${quoted(fileURLToPath(import.meta.url))}`) : `NODE_OPTIONS=--max-old-space-size=${need} ${wk.again([file])}`}`;
 }
 /** The directories met again under the directories given (the same device and inode as one already read), in the words
  *  search's warning line and shapes' warning both give: one function, so the two commands cannot word the same case
@@ -1808,7 +1827,7 @@ function searchRun(args) {
 // directories are counted and not read (walkPaths, classify). Each file read is reduced to its line by the library's
 // indexTranscript and dropped; the lines are held until the walk ends, then sorted, newest first by the time the
 // session started, and paged as search pages its turns. No line holds a record's text.
-const INDEX_HELP = `ltms index <path>...
+const INDEX_HELP = help(`ltms index <path>...
 
 Lists the sessions of Claude Code transcripts, one line each, newest first:
 when each ran, its turns, calls and failures, and the addresses of its
@@ -1909,7 +1928,7 @@ A line can be hundreds of KB: read a window of it.
 
 Exit status: 0 when every file was read, 1 when a file or a directory could
 not be read or was too large, 2 on a usage error.
-`;
+`);
 /** The index command for these settings, with `extra` options and the paths given (or `paths`). */
 function indexCommand(s, extra, paths = s.paths) {
     return `ltms index${s.oldest ? ' --oldest' : ''}${extra}${dashFor(paths)} ${paths.map(shellWord).join(' ')}`.trimEnd();
@@ -1967,7 +1986,7 @@ function readIndexArgs(args) {
         err(noPathMessage('index'));
         return 2;
     }
-    return { paths, max, skip, oldest };
+    return { paths: givenPaths(paths), max, skip, oldest };
 }
 /** index, with an internal error outside any one file reported by its kind and its place, never its message. */
 function indexMain(args) {
@@ -2099,31 +2118,39 @@ function indexRun(args) {
 // Prints the package's own SKILL.md (skills/ltms/SKILL.md, the Claude Code plugin's layout and the Agent Skills format),
 // and on stderr the command that installs it where Claude Code looks for personal skills. Reads only that file.
 /** The command that installs the skill: under $CLAUDE_CONFIG_DIR when it is set, else ~/.claude; npx -y, since without
- *  it npx writes its install prompt into the file; a temporary file, so a run that fails leaves the old copy whole. */
+ *  it npx writes its install prompt into the file; a temporary file, so a run that fails leaves the old copy whole. On
+ *  Windows it is for Git Bash (a file's path there is one quoted word, as in every command). */
 function skillInstallLine() {
     const config = claudeConfigDir(), minor = readVersion().split('.').slice(0, 2).join('.');
     const raw = join(config.path, 'skills', 'ltms'), dir = config.fromEnv ? shellWord(raw) : '~/.claude/skills/ltms';
     const dash = config.fromEnv && raw.startsWith('-') ? ' --' : '';
-    return `mkdir -p${dash} ${dir} && npx -y long-term-memory-structure@${minor} skill > ${dir}/SKILL.md.tmp && mv${dash} ${dir}/SKILL.md.tmp ${dir}/SKILL.md`;
+    const file = (name) => (WIN && config.fromEnv ? quoted(join(raw, name)) : `${dir}/${name}`);
+    return `mkdir -p${dash} ${dir} && npx -y long-term-memory-structure@${minor} skill > ${file('SKILL.md.tmp')} && mv${dash} ${file('SKILL.md.tmp')} ${file('SKILL.md')}`;
 }
-const installOrWhy = () => { try {
-    return skillInstallLine();
+/** The same for PowerShell, 5.1 too: it has no && there, its > writes UTF-16, and Set-Content would end the lines in CR LF.
+ *  The skill is taken first, so a run that fails leaves the old copy whole, and then written as it is. */
+function skillInstallInPowerShell() {
+    const dir = resolve(claudeConfigDir().path, 'skills', 'ltms'), minor = readVersion().split('.').slice(0, 2).join('.');
+    return `$s = npx -y long-term-memory-structure@${minor} skill; if ($LASTEXITCODE -eq 0) { New-Item -ItemType Directory -Force ${quoted(dir)} > $null; [IO.File]::WriteAllText(${quoted(join(dir, 'SKILL.md'))}, ($s -join "\`n") + "\`n") }`;
+}
+const installOrWhy = (line) => { try {
+    return line();
 }
 catch (e) {
     return `(the version could not be read from package.json: ${e?.code ?? 'an error'}; the line is in the README)`;
 } };
-const skillHelp = () => `ltms skill
+const skillHelp = () => help(`ltms skill
 
 Prints the skill that teaches an agent to use ltms: SKILL.md, in the Agent
 Skills format. To install it for Claude Code (and again after upgrading
-ltms, so that it names the fields this version prints):
-  ${installOrWhy()}
+ltms, so that it names the fields this version prints)${WIN ? ', in Git Bash' : ''}:
+  ${installOrWhy(skillInstallLine)}${WIN ? `\nor in PowerShell:\n  ${installOrWhy(skillInstallInPowerShell)}` : ''}
 It reads only its own SKILL.md, and package.json for the version; it writes
 only to stdout and stderr.
 
 Exit status: 0 when it printed the skill, 1 when it could not read it, 2 on a
 usage error.
-`;
+`);
 function skillMain(args) {
     for (const a of args) {
         if (a === '--help' || a === '-h') {
@@ -2145,7 +2172,9 @@ function skillMain(args) {
     }
     out(text);
     try {
-        err(`ltms skill: to install it for Claude Code: ${skillInstallLine()}`);
+        err(`ltms skill: to install it for Claude Code${WIN ? ', in Git Bash' : ''}: ${skillInstallLine()}`);
+        if (WIN)
+            err(`ltms skill: or in PowerShell: ${skillInstallInPowerShell()}`);
     }
     catch { /* the version could not be read: the skill is printed all the same */ }
     return 0;
@@ -2153,7 +2182,7 @@ function skillMain(args) {
 // ---- ltms pin ---------------------------------------------------------------------------------------------------
 // The command around the ./pin library (pin.ts): the arguments, the hook's JSON, the output lines, the messages and
 // the exit status. What is pinned, how, and the refusals' own sentences are the library's.
-const PIN_HELP = `ltms pin: copies of Claude Code's transcripts that its cleanup does not
+const PIN_HELP = help(`ltms pin: copies of Claude Code's transcripts that its cleanup does not
 delete, and a log to check them against.
 
 Usage:
@@ -2203,8 +2232,9 @@ The pin directory <dir>:
                   sha256 of the line before it
   .ltms-pin.lock  while a pin runs: its pid, host and start time; on Linux
                   also the boot and the PID namespace
-Copies and PINS.log are 0600 (or the source's mode, when stricter);
-directories are 0700.
+${WIN ? `A file has no mode on Windows: who may read the copies is what the access
+list of <dir> says, which they inherit, so give one that only you can read.` : `Copies and PINS.log are 0600 (or the source's mode, when stricter);
+directories are 0700.`}
 
 Refused (exit 2, nothing written): no --to; --to inside Claude Code's config
 directory, a path given or the root; a path inside --to or outside the root;
@@ -2256,7 +2286,15 @@ not JSON, is not an object, or has no transcript_path string. In a SessionEnd
 hook, set "timeout": 60 (Claude Code gives SessionEnd hooks 1.5 s by
 default); the README has the settings.json lines.
 
-A lock held by a running pin is waited for up to 30 s; then pin exits 1 with
+${WIN ? `A lock held by a running pin is waited for up to 30 s; then pin exits 1 with
+the holder's pid and start time, and the rm command. A lock whose pid no longer
+runs on this host is taken over. Before each write, pin checks that the lock is
+still its own and PINS.log the file it read: when not, it stops before that
+write (lock-lost, log-changed), and leaves the other's lock. Ctrl+C, or closing
+the console window, stops a pin between two files: it removes the lock, and
+every file it pinned is whole and in PINS.log. A pin that another program ends
+(taskkill, a SIGTERM) stops at once and leaves its lock, and the next pin takes
+over.` : `A lock held by a running pin is waited for up to 30 s; then pin exits 1 with
 the holder's pid and start time, and the rm command. A lock left before this
 host's last boot, or whose pid no longer runs on this host (or runs another
 process), is taken over; one held in another PID namespace on this host (a
@@ -2264,7 +2302,7 @@ container) counts as running. Before each write, pin checks that the lock is
 still its own and PINS.log the file it read: when not, it stops before that
 write (lock-lost, log-changed), and leaves the other's lock. SIGINT, SIGTERM
 or SIGHUP stops a pin between two files: it removes the lock, and every file
-it pinned is whole and in PINS.log.
+it pinned is whole and in PINS.log.`}
 
 --check <dir> reads every version PINS.log records back from the copy that
 holds it, checks that each line holds the sha256 of the line before it, and
@@ -2308,7 +2346,7 @@ refuses, or a source larger than a pin can address, 2^53 - 1 bytes
 (unlogged files, temp files, a lock left by a pin that stopped, and missing
 sources are reported, and fail nothing); 2 on a usage error or a directory
 that is not a pin.
-`;
+`);
 const PIN_VALUE_OPTIONS = ['--to', '--root', '--check'];
 const PIN_OPTION_KEY = { '--to': 'to', '--root': 'root', '--check': 'check' };
 const PIN_OPTIONS = '--to, --root, --from-hook, --check, --list, --rehash, --help and --version';
@@ -2365,12 +2403,15 @@ function readPinArgs(argv) {
         const key = PIN_OPTION_KEY[name], before = a[key];
         if (before !== undefined)
             return usage(`${name} is given twice ('${before}' and '${value}'): give it once.`);
-        a[key] = value;
+        a[key] = givenPath(value);
     }
+    a.paths = givenPaths(a.paths);
     return a;
 }
 async function readHook(to, root) {
-    const byHand = `In a hook, Claude Code writes that JSON; to try it by hand: printf '%s\\n' ${q(JSON.stringify({ transcript_path: `${root}/<project>/<session>.jsonl` }))} | ltms pin --from-hook --to ${q(to)}`;
+    // on Windows echo, which both shells there have, and which neither reads a backslash in (a dash may: printf elsewhere)
+    const example = q(JSON.stringify({ transcript_path: WIN ? join(root, '<project>', '<session>.jsonl') : `${root}/<project>/<session>.jsonl` }));
+    const byHand = `In a hook, Claude Code writes that JSON; to try it by hand: ${WIN ? 'echo' : "printf '%s\\n'"} ${example} | ltms pin --from-hook --to ${q(to)}`;
     const usage = (what) => ({ k: 'usage', message: `--from-hook reads a Claude Code hook's JSON from standard input, and ${what}. ${byHand}` });
     if (process.stdin.isTTY)
         return usage('standard input is a terminal');
@@ -2438,6 +2479,10 @@ const readable = (p) => { try {
 catch {
     return false;
 } };
+/** What follows a command of Git Bash's that prints line n of a file (head, sed), on Windows: PowerShell's. */
+const inPowerShell = (file, n) => (WIN ? ` (in PowerShell: Get-Content ${windowsPath(file)} -TotalCount ${n}${n === 1 ? '' : ' | Select-Object -Last 1'})` : '');
+/** Who may read a file: its mode and owner; on Windows, which has neither, its access list. */
+const accessTo = (file) => (WIN ? `See who may read it: icacls ${windowsPath(file)}` : `See its mode and owner: ls -l ${q(file)}`);
 /** The next command after a refusal, from its reason and the arguments as given. */
 function pinNext(r, a, paths, root) {
     const given = paths.map(q).join(' ');
@@ -2478,12 +2523,13 @@ function pinNext(r, a, paths, root) {
                 kind = !s.isFile() ? 'other' : !readable(log) ? 'unreadable' : s.nlink > 1 ? 'named' : 'file';
             }
             catch { /* gone since */ }
-            return kind === 'named' ? `Find its other names: find / -samefile ${q(log)} 2>/dev/null; to start a pin elsewhere, give another --to.`
-                : kind === 'file' ? `Look at its first line: head -n 1 ${q(log)}; to start a pin elsewhere, give another --to.`
-                    : kind === 'unreadable' ? `See its mode and owner: ls -l ${q(log)}; to start a pin elsewhere, give another --to.`
-                        : `See what it is: ls -l ${q(log)}; to start a pin elsewhere, give another --to.`;
+            const elsewhereToo = 'to start a pin elsewhere, give another --to.';
+            return kind === 'named' ? `Find its other names: ${WIN ? `fsutil hardlink list ${windowsPath(log)}` : `find / -samefile ${q(log)} 2>/dev/null`}; ${elsewhereToo}`
+                : kind === 'file' ? `Look at its first line: head -n 1 ${q(log)}${inPowerShell(log, 1)}; ${elsewhereToo}`
+                    : kind === 'unreadable' ? `${accessTo(log)}; ${elsewhereToo}`
+                        : `See what it is: ls -l ${q(log)}; ${elsewhereToo}`;
         }
-        case 'to-holds-files': return `Pin into a directory of its own, e.g. ltms pin ${given} --to ${q(join(a.to, 'claude-pins'))}; what it holds now: ls -A ${q(a.to)}`;
+        case 'to-holds-files': return `Pin into a directory of its own, e.g. ltms pin ${given} --to ${q(join(a.to, 'claude-pins'))}; what it holds now: ls -A ${q(a.to)}${WIN ? ` (in PowerShell: ls -Force ${windowsPath(a.to)})` : ''}`;
         case 'not-a-pin': {
             // a PINS.log that is there is looked at with ls, which reads nothing through it: one that is not a regular file (a
             // link, a FIFO, a directory) for what it is, a regular file the check could not read for its mode and owner. The
@@ -2495,7 +2541,7 @@ function pinNext(r, a, paths, root) {
             }
             catch { /* no PINS.log: the directory given is not a pin */ }
             return there === 'other' ? `See what it is: ls -l ${q(log)}`
-                : there === 'file' ? `See its mode and owner: ls -l ${q(log)}`
+                : there === 'file' ? accessTo(log)
                     : 'Give the directory a pin wrote into (the --to of ltms pin): ltms pin --check <dir>';
         }
         default: return 'ltms pin --help has the forms.';
@@ -2583,7 +2629,7 @@ function printChecked(r) {
     if (damage) {
         const first = r.mismatches[0]?.line ?? r.chainBreaks[0]?.line ?? r.unreadableLines[0];
         const parts = [`ltms pin: ${q(r.dir)} does not hold what ${log} records: ${plural(r.mismatches.length, 'mismatch', 'mismatches')}, ${plural(r.chainBreaks.length, 'chain break', 'chain breaks')} and ${plural(r.unreadableLines.length, 'line that is not a log line', 'lines that are not log lines')}, each on stdout with its line in PINS.log`,
-            `To read the first: sed -n '${first}p' ${log}`];
+            `To read the first: sed -n '${first}p' ${log}${inPowerShell(join(r.dir, 'PINS.log'), first)}`];
         // The --rehash command, for the current copies with a mismatch whose source is there, of the sweep's shape (one a
         // pin copies): it writes back what the sources still hold, and a check run again says what remains. Nothing here
         // predicts which mismatches that clears (a kept copy is never written again; a source may no longer hold a
@@ -2613,6 +2659,7 @@ function printChecked(r) {
         err(`ltms pin: ${q(join(r.dir, '.ltms-pin.lock'))} names pid ${r.lock.pid} on ${r.lock.host}, since ${r.lock.started}: a pin is running, or one stopped without removing it${pinRuns ? ' (the next pin takes over a lock whose pid is no longer running on this host)' : ''}.`);
     const s = r.staleness;
     if (s !== null && s.failed) {
+        const look = (dir) => (WIN ? `icacls ${windowsPath(dir)}` : `ls -ld ${q(dir)}`);
         let rootCode = null; // the root itself, read again here to name its code: it fails the whole count
         try {
             readdirSync(s.root);
@@ -2621,8 +2668,8 @@ function printChecked(r) {
             rootCode = e?.code ?? 'Error';
         }
         err(rootCode !== null
-            ? `ltms pin: the root ${q(s.root)} could not be read (${rootCode}), so no file under it was counted, and the counts of files missing from the pin are short of the truth. Check it: ls -ld ${q(s.root)}`
-            : `ltms pin: ${plural(s.failed, 'directory', 'directories')} under the root ${q(s.root)} could not be read, so the counts of files missing from the pin are short of the truth. Check it: ls -ld ${q(s.root)}`);
+            ? `ltms pin: the root ${q(s.root)} could not be read (${rootCode}), so no file under it was counted, and the counts of files missing from the pin are short of the truth. Check it: ${look(s.root)}`
+            : `ltms pin: ${plural(s.failed, 'directory', 'directories')} under the root ${q(s.root)} could not be read, so the counts of files missing from the pin are short of the truth. Check it: ${look(s.root)}`);
     }
     if (s !== null && (s.missing || s.longer)) {
         const when = r.lastLog === null ? '' : ` (PINS.log's last line: ${r.lastLog}${ago(r.lastLog) ? `, ${ago(r.lastLog)}` : ''})`;
@@ -2730,7 +2777,7 @@ const SHAPES_VALUES = {
     '--max-line': 'the longest line to read, in bytes',
     '--check': 'the report to check',
 };
-const SHAPES_HELP = `ltms shapes <path>... [--supplier <name> | --vocabulary <file>] [--floor <n>]
+const SHAPES_HELP = help(`ltms shapes <path>... [--supplier <name> | --vocabulary <file>] [--floor <n>]
             [--allow <path>[=<value>]]... [--max-line <bytes>]
 ltms shapes --check <report> [--supplier <name> | --vocabulary <file>]
 ltms shapes --unlisted <path>... [--supplier <name> | --vocabulary <file>]
@@ -2912,7 +2959,7 @@ report is in its language, every token and every line in its place, 1 when
 not or when it cannot be read; 2 on a usage error. A reader can still drop
 lines a write gave it (head -1 on a report a pipe holds whole: exit 0), so
 whether a saved report is whole is told by its end line and --check.
-`;
+`);
 /** shapes' arguments, or the exit status of a usage error already reported (or of --help, --version). */
 function readShapesArgs(args) {
     const usage = (m) => { err(`ltms shapes: ${m}`); return 2; };
@@ -2956,7 +3003,7 @@ function readShapesArgs(args) {
             if (a.supplier !== null || a.vocabulary !== null)
                 return usage('--supplier and --vocabulary each name the vocabulary: give one of them, once.');
             if (name === '--vocabulary') {
-                a.vocabulary = v;
+                a.vocabulary = givenPath(v);
                 continue;
             }
             if (!Object.hasOwn(SHAPES_SUPPLIERS, v))
@@ -2980,7 +3027,7 @@ function readShapesArgs(args) {
         else {
             if (a.check !== null)
                 return usage('--check reads one report: give it once.');
-            a.check = v;
+            a.check = givenPath(v);
         }
     }
     if (a.check !== null) {
@@ -2993,6 +3040,7 @@ function readShapesArgs(args) {
         return usage('--unlisted lists every name, in any number of files: it takes no --floor.');
     if (!a.paths.length)
         return usage(`no paths: give the transcripts or their folder (every .jsonl under a directory is read), e.g. ltms shapes ~/.claude/projects/<project> > shapes.txt`);
+    a.paths = givenPaths(a.paths);
     return a;
 }
 /** An error of the file system (it names its system call), as against a bug in ltms. */
@@ -3060,7 +3108,7 @@ function shapesRun(args) {
     // a name that is not valid UTF-8, as search reports one: by its bytes, counted as failed (S374's closure read, S7)
     for (const b of found.notUtf8) {
         const at = `'${join(b.dir, escapedName(b.name))}'`;
-        err(`ltms shapes: cannot read ${b.isDir ? `the directory ${at}` : at} (the bytes of its name that are not printable ASCII written as ${BS}xHH): its name is not valid UTF-8, and ltms reads paths as text, so ${b.isDir ? 'the files under it are' : 'it is'} not read. Give it a UTF-8 name to read it; ls -b${dashFor([b.dir])} ${q(b.dir)} shows the name.`);
+        err(`ltms shapes: cannot read ${b.isDir ? `the directory ${at}` : at} (the bytes of its name that are not printable ASCII written as ${BS}xHH): its name is not valid UTF-8, and ltms reads paths as text, so ${b.isDir ? 'the files under it are' : 'it is'} not read. Give it a UTF-8 name to read it; ${showsNames(b.dir)}.`);
     }
     const S = readShapes(V, found.files, { maxLine: a.maxLine ?? SHAPES_MAX_LINE, unlisted: a.unlisted });
     for (const f of S.failures) {
@@ -3150,7 +3198,7 @@ function shapesCut(what, e, wrote, of) {
  *  it failed, and how many of `ofLines` were written before it, the verb agreeing with that number ("after 1 of their
  *  lines was written", "after 0 ... were": S375's closure check, CS). */
 function writeFailure(e, what, wrote, ofLines) {
-    const why = e.code === 'EPIPE' ? 'EPIPE: the reader stopped before the end' : e.code === 'ENOSPC' ? 'ENOSPC: the disk is full' : (e.code ?? 'an error');
+    const why = e.code === 'EPIPE' || e.code === 'EOF' ? `${e.code}: the reader stopped before the end` : e.code === 'ENOSPC' ? 'ENOSPC: the disk is full' : (e.code ?? 'an error');
     return `writing ${what} to stdout failed (${why}) after ${wrote} of ${ofLines} ${wrote === 1 ? 'was' : 'were'} written`;
 }
 /** --check: every line of a report against its language (the vocabulary given, the report's own allowed list). Each
@@ -3207,8 +3255,8 @@ function shapesCheck(file, V) {
     const say = (p) => {
         const n = p.line, blanks = r.rows - r.lines;
         switch (p.why) {
-            case 'byte-order mark': return `line 1 starts with a byte-order mark (U+FEFF), which ltms never writes: save the file as UTF-8 without one, or remove its first 3 bytes (tail -c +4 ${q(file)} > <a new file>)`;
-            case 'carriage return': return `the file's lines end with CR LF (the first, line ${n}), which ltms never writes: make them end with LF alone (dos2unix ${q(file)}, or the line-ending setting of the editor that saved it)`;
+            case 'byte-order mark': return `line 1 starts with a byte-order mark (U+FEFF), which ltms never writes: save the file as UTF-8 without one, or remove its first 3 bytes (${WIN ? 'in Git Bash: ' : ''}tail -c +4 ${q(file)} > <a new file>)`;
+            case 'carriage return': return `the file's lines end with CR LF (the first, line ${n}), which ltms never writes: make them end with LF alone (${WIN ? 'in Git Bash: ' : ''}dos2unix ${q(file)}, or the line-ending setting of the editor that saved it)`;
             case 'blank at the end': return blanks === 1
                 ? `line ${n} is blank: the file ends with a blank line after its end line, which ltms never writes; delete it`
                 : `lines ${n} to ${n + blanks - 1} are blank: the file ends with blank lines after its end line, which ltms never writes; delete them`;
@@ -3307,7 +3355,9 @@ function recordsOutput() {
  *  pasted into. In zsh, nullglob, set in the loop's own subshell, keeps a folder with no .jsonl file from stopping it
  *  ("no matches found"); in sh and bash, the pattern left unmatched is passed over. */
 const RECORDS_FOLDER_LOOP = `mkdir -p records; ( [ -z "\${ZSH_VERSION-}" ] || setopt nullglob; n=0; for f in <folder>/*.jsonl; do [ -e "$f" ] || [ -L "$f" ] || continue; [ -f "$f" ] || { printf 'skipped, not a regular file: %s${BS}n' "$f" >&2; continue; }; o="records/$(basename "$f" .jsonl).records.jsonl"; if ltms records "$f" > "$o.tmp"; then mv "$o.tmp" "$o"; else rm -f "$o.tmp"; printf 'failed: %s${BS}n' "$f" >&2; n=$((n+1)); fi; done; [ "$n" -eq 0 ] )`;
-const RECORDS_HELP = `ltms records <file.jsonl>
+/** What the loop is for, before it in a message: on Windows it is Git Bash's, since PowerShell has no sh. */
+const FOR_A_FOLDER = WIN ? 'For a folder, in Git Bash' : 'For a folder';
+const RECORDS_HELP = help(`ltms records <file.jsonl>
 
 Prints the transcript as ltms-records/0, the record protocol's format
 (version 0, a draft): a header line, then one JSON line per line of the file,
@@ -3435,7 +3485,7 @@ reader that stopped before the end, as head does, or a full disk: stderr says
 the records were cut and how many of their lines were written, and the
 second read stops there); 2 on a usage error, a path that is not a regular
 file (a FIFO, a directory) included.
-`;
+`);
 /** records, with an internal error reported by its kind and its place, never its message. */
 function recordsMain(args) {
     try {
@@ -3447,7 +3497,7 @@ function recordsMain(args) {
     }
 }
 function recordsRun(args) {
-    const paths = [];
+    const given = [];
     let ended = false;
     for (const a of args) {
         if (!ended && a === '--') {
@@ -3468,10 +3518,11 @@ function recordsRun(args) {
             err(`ltms records: unknown option '${escapeControls(a)}'. The options are --help and --version; put -- before a path that starts with '-'.`);
             return 2;
         }
-        paths.push(a);
+        given.push(a);
     }
+    const paths = givenPaths(given);
     if (paths.length !== 1) {
-        err(`ltms records: give one transcript (${paths.length ? `${paths.length} were given` : 'none was given'}): a records file is one transcript's. For a folder: ${RECORDS_FOLDER_LOOP}`);
+        err(`ltms records: give one transcript (${paths.length ? `${paths.length} were given` : 'none was given'}): a records file is one transcript's. ${FOR_A_FOLDER}: ${RECORDS_FOLDER_LOOP}`);
         return 2;
     }
     const file = paths[0];
@@ -3491,7 +3542,7 @@ function recordsRun(args) {
         return 2;
     }
     if (isDir) {
-        err(`ltms records: '${named}' is a directory; records reads one transcript. For a folder: ${RECORDS_FOLDER_LOOP.replace('<folder>', () => q(named.replace(/\/+$/, '')))}`);
+        err(`ltms records: '${named}' is a directory; records reads one transcript. ${FOR_A_FOLDER}: ${RECORDS_FOLDER_LOOP.replace('<folder>', () => q(named.replace(WIN ? /[\\/]+$/ : /\/+$/, '')))}`);
         return 2;
     }
     // Read twice, a chunk at a time (src/records.ts says why). O_NONBLOCK: a FIFO opens at once, without waiting for a
@@ -3524,8 +3575,8 @@ function recordsRun(args) {
             warnings.push(`ltms records: warning: '${named}' holds more than the ${st.size} bytes it had when it was opened (it grew while it was read, or it is a file whose size is not its length, as under /proc): the records are of its first ${st.size} bytes.`);
         let replaced = false;
         try {
-            const now = statSync(file);
-            replaced = now.dev !== st.dev || now.ino !== st.ino;
+            const was = fstatSync(fd, { bigint: true }), now = statSync(file, { bigint: true });
+            replaced = now.dev !== was.dev || now.ino !== was.ino;
         }
         catch {
             replaced = true;
@@ -3595,7 +3646,7 @@ function main(argv) {
             err(`ltms: unknown command '${cmd}'. The commands are index, skeleton, stats, search, pin, skill, shapes and records.\n\n${USAGE}`);
         return 2;
     }
-    const files = [];
+    const given = [];
     let optionsEnded = false;
     for (const a of argv.slice(1)) {
         if (!optionsEnded && a === '--') {
@@ -3616,12 +3667,13 @@ function main(argv) {
             err(`ltms ${cmd}: unknown option '${a}'. ${cmd} takes file names only; put -- before a file name that starts with '-'.`);
             return 2;
         }
-        files.push(a);
+        given.push(a);
     }
-    if (!files.length) {
+    if (!given.length) {
         err(`ltms ${cmd}: no input files. Pass one or more transcripts, e.g. ltms ${cmd} ~/.claude/projects/<project>/<session>.jsonl`);
         return 2;
     }
+    const files = givenPaths(given);
     let failed = 0;
     const done = [];
     for (const file of files) {

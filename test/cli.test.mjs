@@ -14,13 +14,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, closeSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 import { freemem, tmpdir } from 'node:os';
 import { constants } from 'node:buffer';
 import { createRequire } from 'node:module';
+import { closeToReading, DASH, jsonlIn, NO_CLOSING, NO_SH, permissionsOf, reopen, sh, WIN } from './platform.mjs';
 // A name that is not UTF-8 can be made on Linux only: APFS refuses the bytes, and NTFS names are UTF-16.
 const NO_RAW_NAMES = process.platform !== 'linux' && 'names that are not UTF-8 cannot be made here';
 // ltms runs below with the cache off (LTMS_CACHE unset), and any sieve in a directory of this file's own, removed at exit
@@ -605,7 +606,7 @@ test('review transcripts: every output is the one recorded (test/record-review-o
   assert.deepEqual(names, Object.keys(expected).sort());
   for (const name of names) for (const cmd of ['skeleton', 'stats']) {
     const r = run(cmd, join(dir, name));
-    assert.deepEqual({ code: r.code, out: r.out, err: r.err.split(dir).join('<dir>') }, expected[name][cmd], `${cmd} ${name}`);
+    assert.deepEqual({ code: r.code, out: r.out, err: r.err.split(dir + sep).join('<dir>/') }, expected[name][cmd], `${cmd} ${name}`);
   }
 });
 
@@ -710,22 +711,21 @@ test('a directory is named as one, with the command to run instead: its path quo
   const r = run('skeleton', dir);
   assert.equal(r.code, 1);
   assert.equal(r.out, '');
-  assert.match(r.err, new RegExp(`'${escapeRe(dir)}' is a directory.*ltms skeleton '${escapeRe(dir)}'/\\*\\.jsonl`));
+  assert.match(r.err, new RegExp(`'${escapeRe(dir)}' is a directory.*ltms skeleton ${escapeRe(jsonlIn(dir))}`));
 });
 
-test('a file without read permission: exit 1, the command that shows its permissions, the other files processed', (t) => {
-  if (process.getuid?.() === 0) { t.skip('running as root, which can read any file'); return; }
+test('a file without read permission: exit 1, the command that shows its permissions, the other files processed', { skip: NO_CLOSING }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'ltms-test-'));
   const file = join(dir, 'locked.jsonl');
   writeFileSync(file, readFileSync(DEMO));
-  chmodSync(file, 0o000);
+  closeToReading(file);
   try {
     const r = run('stats', file, DEMO);
     assert.equal(r.code, 1);
-    assert.match(r.err, new RegExp(`ltms stats: cannot read '${escapeRe(file)}': permission denied\\. Check its permissions with: ls -l '${escapeRe(file)}'`));
+    assert.match(r.err, new RegExp(`ltms stats: cannot read '${escapeRe(file)}': permission denied\\. Check its permissions with: ${escapeRe(permissionsOf(file))}`));
     assert.match(r.err, /1 of 2 files done; 1 failed/);
     assert.deepEqual(parsed(r.out).map((o) => o.session), ['demo.jso']);
-  } finally { chmodSync(file, 0o600); rmSync(dir, { recursive: true, force: true }); }
+  } finally { reopen(file, 0o600); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('a file too large to load as one string: exit 1, the limit named, the other files processed', (t) => {
@@ -844,11 +844,12 @@ test('the package: a shebang, no runtime dependencies, nothing imported but node
   assert.equal(pkg.bin['long-term-memory-structure'], 'dist/cli.js');
   assert.ok(readFileSync(CLI, 'utf8').startsWith('#!/usr/bin/env node\n'));
   // 0.2.0: session.js (indexTranscript, ltms index's line) joins the modules; S366: sieve-cache.js (search's kept sieves);
-  // 0.3.0: shapes.js (ltms shapes) and records.js (ltms records)
-  for (const f of ['cli.js', 'parser.js', 'search.js', 'session.js', 'pin.js', 'sieve-cache.js', 'shapes.js', 'records.js']) {
+  // 0.3.0: shapes.js (ltms shapes) and records.js (ltms records); then shell.js (the words of the commands ltms prints)
+  const modules = ['parser.js', 'search.js', 'session.js', 'pin.js', 'sieve-cache.js', 'shapes.js', 'records.js', 'shell.js'];
+  for (const f of ['cli.js', ...modules]) {
     const src = readFileSync(join(dirname(CLI), f), 'utf8');
     const specifiers = [...src.matchAll(/^\s*(?:import|export)\b[^;]*?\bfrom\s+['"]([^'"]+)['"]/gm)].map((m) => m[1]);
-    for (const s of specifiers) assert.ok(s.startsWith('node:') || s === './parser.js' || s === './search.js' || s === './session.js' || s === './pin.js' || s === './sieve-cache.js' || s === './shapes.js' || s === './records.js', `${f} imports '${s}'`);
+    for (const s of specifiers) assert.ok(s.startsWith('node:') || modules.some((m) => s === `./${m}`), `${f} imports '${s}'`);
     assert.doesNotMatch(src, /\brequire\s*\(|\bimport\s*\(|\bfetch\s*\(|node:(?:https?|net|dgram|tls|http2|child_process)\b/, f);
   }
 });
@@ -1495,42 +1496,37 @@ test('NUL padding: ltms skips every line holding NUL bytes and counts them on st
 // 0.1.2: a path in the commands the messages give is quoted by the one rule, so each runs as printed whatever the path
 // holds. Each test was run red on 0.1.1's build first.
 
-/** A path as one word of a command ltms prints: in single quotes, each single quote in it written '\''. */
-const shQ = (s) => `'${s.replace(/'/g, "'\\''")}'`;
-
-test("a file without read permission, its name holding a single quote: the ls -l command the message gives runs as printed (0.1.2: 0.1.1 put the path between bare quotes)", (t) => {
-  if (process.getuid?.() === 0) { t.skip('running as root, which can read any file'); return; }
+test("a file without read permission, its name holding a single quote: the ls -l command the message gives runs as printed (0.1.2: 0.1.1 put the path between bare quotes)", { skip: NO_CLOSING || NO_SH }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'ltms-test-'));
   const file = join(dir, "it's locked.jsonl");
   writeFileSync(file, readFileSync(DEMO));
-  chmodSync(file, 0o000);
+  closeToReading(file);
   try {
     const r = run('stats', file);
     assert.equal(r.code, 1);
     const command = r.err.split('Check its permissions with: ')[1]?.split('\n')[0];
-    assert.equal(command, `ls -l ${shQ(file)}`);
-    const sh = spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8' });
-    assert.equal(sh.status, 0, sh.stderr);
-    assert.ok(sh.stdout.includes("it's locked.jsonl"), sh.stdout);
-  } finally { chmodSync(file, 0o600); rmSync(dir, { recursive: true, force: true }); }
+    assert.equal(command, permissionsOf(file));
+    const shown = sh(command);
+    assert.equal(shown.status, 0, shown.stderr);
+    assert.ok(shown.stdout.includes("it's locked.jsonl"), shown.stdout);
+  } finally { reopen(file, 0o600); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("a directory search cannot read, its name holding a single quote: the ls -ld command the message gives runs as printed (0.1.2: 0.1.1 put the path between bare quotes)", (t) => {
-  if (process.getuid?.() === 0) { t.skip('running as root, which can read any directory'); return; }
+test("a directory search cannot read, its name holding a single quote: the ls -ld command the message gives runs as printed (0.1.2: 0.1.1 put the path between bare quotes)", { skip: NO_CLOSING || NO_SH }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'ltms-test-'));
   const locked = join(dir, "it's locked");
   mkdirSync(locked);
-  chmodSync(locked, 0o000);
+  closeToReading(locked);
   try {
     const r = run('search', 'word', dir);
     const command = r.err.split('Check its permissions with: ')[1]?.split('\n')[0];
-    assert.equal(command, `ls -ld ${shQ(locked)}`);
-    const sh = spawnSync('/bin/sh', ['-c', command], { encoding: 'utf8' });
-    assert.equal(sh.status, 0, sh.stderr);
-  } finally { chmodSync(locked, 0o700); rmSync(dir, { recursive: true, force: true }); }
+    assert.equal(command, permissionsOf(locked, 'directory'));
+    const shown = sh(command);
+    assert.equal(shown.status, 0, shown.stderr);
+  } finally { reopen(locked, 0o700); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("a directory named as a file, its name holding a single quote: the command the message gives, its path quoted and the glob outside the quotes, runs as printed (0.1.2: 0.1.1 printed the path bare)", () => {
+test("a directory named as a file, its name holding a single quote: the command the message gives, its path quoted and the glob outside the quotes, runs as printed (0.1.2: 0.1.1 printed the path bare)", { skip: NO_SH }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'ltms-test-'));
   const inner = join(dir, "it's dir");
   mkdirSync(inner);
@@ -1539,10 +1535,10 @@ test("a directory named as a file, its name holding a single quote: the command 
     const r = run('skeleton', inner);
     assert.equal(r.code, 1);
     const command = r.err.split('e.g. ').pop().split('\n')[0];
-    assert.equal(command, `ltms skeleton ${shQ(inner)}/*.jsonl`);
-    const sh = spawnSync('/bin/sh', ['-c', `ltms() { ${JSON.stringify(process.execPath)} ${JSON.stringify(CLI)} "$@"; }; ${command}`], { encoding: 'utf8' });
-    assert.equal(sh.status, 0, sh.stderr);
-    assert.ok(parsed(sh.stdout).some((o) => o.k === 'turn'), sh.stdout);
+    assert.equal(command, `ltms skeleton ${jsonlIn(inner)}`);
+    const ran = shIn(dir, command);
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.ok(parsed(ran.stdout).some((o) => o.k === 'turn'), ran.stdout);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -1555,10 +1551,10 @@ function runIn(cwd, ...args) {
   if (r.error) throw r.error;
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
-/** A command line a message gave, run by /bin/sh from cwd, with ltms a function that runs this build. */
-const shIn = (cwd, line) => spawnSync('/bin/sh', ['-c', `ltms() { ${JSON.stringify(process.execPath)} ${JSON.stringify(CLI)} "$@"; }; ${line}`], { encoding: 'utf8', cwd });
+/** A command line a message gave, run by sh from cwd, with ltms a function that runs this build. */
+const shIn = (cwd, line) => sh(`ltms() { "$LTMS_TEST_NODE" "$LTMS_TEST_CLI" "$@"; }; ${line}`, { cwd, env: { ...process.env, LTMS_TEST_NODE: process.execPath, LTMS_TEST_CLI: CLI } });
 
-test("a project directory's name starts with '-', named in place of its files by a relative path: the command the message gives puts -- before it, and runs as printed (0.1.2; S360 V-A B1)", () => {
+test("a project directory's name starts with '-', named in place of its files by a relative path: the command the message gives puts -- before it, and runs as printed (0.1.2; S360 V-A B1)", { skip: NO_SH }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'ltms-test-'));
   mkdirSync(join(dir, '-home-me-app'));
   writeFileSync(join(dir, '-home-me-app', 'demo.jsonl'), readFileSync(DEMO));
@@ -1566,42 +1562,40 @@ test("a project directory's name starts with '-', named in place of its files by
     const r = runIn(dir, 'skeleton', '--', '-home-me-app');
     assert.equal(r.code, 1);
     const command = r.err.split('e.g. ').pop().split('\n')[0];
-    assert.equal(command, `ltms skeleton -- '-home-me-app'/*.jsonl`);
-    const sh = shIn(dir, command);
-    assert.equal(sh.status, 0, sh.stderr);
-    assert.ok(parsed(sh.stdout).some((o) => o.k === 'turn'), sh.stdout);
+    assert.equal(command, `ltms skeleton ${DASH} ${jsonlIn('-home-me-app')}`);
+    const ran = shIn(dir, command);
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.ok(parsed(ran.stdout).some((o) => o.k === 'turn'), ran.stdout);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("a file without read permission named by a relative path that starts with '-': the ls -l command puts -- before it, and runs as printed (0.1.2; S360 V-A B1)", (t) => {
-  if (process.getuid?.() === 0) { t.skip('running as root, which can read any file'); return; }
+test("a file without read permission named by a relative path that starts with '-': the ls -l command puts -- before it, and runs as printed (0.1.2; S360 V-A B1)", { skip: NO_CLOSING || NO_SH }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'ltms-test-'));
   const file = join(dir, '-locked.jsonl');
   writeFileSync(file, readFileSync(DEMO));
-  chmodSync(file, 0o000);
+  closeToReading(file);
   try {
     const r = runIn(dir, 'stats', '--', '-locked.jsonl');
     assert.equal(r.code, 1);
     const command = r.err.split('Check its permissions with: ')[1]?.split('\n')[0];
-    assert.equal(command, `ls -l -- '-locked.jsonl'`);
-    const sh = shIn(dir, command);
-    assert.equal(sh.status, 0, sh.stderr);
-  } finally { chmodSync(file, 0o600); rmSync(dir, { recursive: true, force: true }); }
+    assert.equal(command, permissionsOf('-locked.jsonl'));
+    const shown = shIn(dir, command);
+    assert.equal(shown.status, 0, shown.stderr);
+  } finally { reopen(file, 0o600); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("search, a directory it cannot read under a relative path that starts with '-': the ls -ld command puts -- before it, and runs as printed (0.1.2; S360 V-A B1)", (t) => {
-  if (process.getuid?.() === 0) { t.skip('running as root, which can read any directory'); return; }
+test("search, a directory it cannot read under a relative path that starts with '-': the ls -ld command puts -- before it, and runs as printed (0.1.2; S360 V-A B1)", { skip: NO_CLOSING || NO_SH }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'ltms-test-'));
   const locked = join(dir, '-top', 'locked');
   mkdirSync(locked, { recursive: true });
-  chmodSync(locked, 0o000);
+  closeToReading(locked);
   try {
     const r = runIn(dir, 'search', 'word', '--', '-top');
     const command = r.err.split('Check its permissions with: ')[1]?.split('\n')[0];
-    assert.equal(command, `ls -ld -- '-top/locked'`);
-    const sh = shIn(dir, command);
-    assert.equal(sh.status, 0, sh.stderr);
-  } finally { chmodSync(locked, 0o700); rmSync(dir, { recursive: true, force: true }); }
+    assert.equal(command, permissionsOf(join('-top', 'locked'), 'directory'));
+    const shown = shIn(dir, command);
+    assert.equal(shown.status, 0, shown.stderr);
+  } finally { reopen(locked, 0o700); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("search, a file whose name is not UTF-8 in a directory named by a relative path holding a single quote and starting with '-': the ls -b command is quoted by the rule, with -- before it, and runs as printed (0.1.2: 0.1.1 and v2 put the path between bare quotes; S360 V-A B2)", { skip: NO_RAW_NAMES }, () => {
@@ -1613,14 +1607,14 @@ test("search, a file whose name is not UTF-8 in a directory named by a relative 
     const r = runIn(dir, 'search', 'word', '--', "-it's here");
     const command = /; (ls -b .*) shows the name\./.exec(r.err)?.[1];
     assert.equal(command, `ls -b -- '-it'\\''s here'`);
-    const sh = shIn(dir, command);
-    assert.equal(sh.status, 0, sh.stderr);
-    assert.match(sh.stdout, /x\\377\.jsonl/);
+    const listed = shIn(dir, command);
+    assert.equal(listed.status, 0, listed.stderr);
+    assert.match(listed.stdout, /x\\377\.jsonl/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('--help (S375): every line of prose in ltms --help and in each command\'s --help is at most 80 columns; a command to copy is kept whole', () => {
-  const COMMAND = /^ {2}(?:ltms|npx|mkdir|node|for|sed|cat|tail) /;
+  const COMMAND = /^ {2}(?:ltms|npx|mkdir|node|for|sed|cat|tail|\$s =) /;   // $s =: the skill's, for PowerShell (on Windows)
   const long = [];
   for (const args of [['--help'], ...['index', 'skeleton', 'stats', 'search', 'shapes', 'records', 'pin', 'skill'].map((c) => [c, '--help'])]) {
     const r = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' });
@@ -1800,8 +1794,12 @@ test("O9 (0.3.1): a name whose first 8 code points are all in the Basic Multilin
       { parentUuid: uuidOf(1), ...sessionEnv, type: 'assistant', requestId: 'req_1', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] }, uuid: uuidOf(2) }]
       .map((r) => JSON.stringify(r) + '\n').join('');
     for (const n of uuids) writeFileSync(join(dir, n), text);
-    const r = spawnSync(process.execPath, [CLI, 'stats', ...uuids.map((n) => join(dir, n))], { encoding: 'utf8', timeout: 60000, maxBuffer: 1 << 26 });
-    assert.equal(r.status, 0, r.stderr.slice(0, 2000));
-    assert.deepEqual(parsed(r.stdout).map((l) => l.session), uuids.map(old));
+    const atOnce = WIN ? 200 : uuids.length;   // a command line on Windows is at most 32,767 characters
+    for (let i = 0; i < uuids.length; i += atOnce) {
+      const some = uuids.slice(i, i + atOnce);
+      const r = spawnSync(process.execPath, [CLI, 'stats', ...some.map((n) => join(dir, n))], { encoding: 'utf8', timeout: 60000, maxBuffer: 1 << 26 });
+      assert.equal(r.status, 0, r.error?.code ?? r.stderr.slice(0, 2000));
+      assert.deepEqual(parsed(r.stdout).map((l) => l.session), some.map(old));
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

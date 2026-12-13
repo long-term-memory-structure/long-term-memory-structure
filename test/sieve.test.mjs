@@ -17,14 +17,18 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
+import { WIN } from './platform.mjs';
 // ltms runs below with the cache off (LTMS_CACHE unset), and any sieve in a directory of this file's own, removed at exit
 { const { mkdtempSync: m, rmSync: r } = await import('node:fs'); const { tmpdir: d } = await import('node:os'); const c = m((await import('node:path')).join(d(), 'ltms-test-cache-')); process.env.XDG_CACHE_HOME = c; delete process.env.LTMS_CACHE; process.on('exit', () => r(c, { recursive: true, force: true })); }
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = join(root, 'dist', 'cli.js');
 const FIX = join(root, 'test', 'fixtures');
-const P = await import(join(root, 'dist', 'parser.js'));
-const S = await import(join(root, 'dist', 'search.js'));
+const dist = (f) => import(pathToFileURL(join(root, 'dist', f)).href);
+const P = await dist('parser.js');
+const S = await dist('search.js');
+/** Why a test of the sieves ltms keeps is skipped: on Windows it keeps none, and says so ([B9] below, which runs there). */
+const NO_SIEVES = WIN && 'ltms keeps no sieve on Windows, where a file\'s mode does not say who can write to it';
 const SEG = S.checkSearchSupport().segmenter;
 const cp = (...c) => String.fromCodePoint(...c);
 const BSL = String.fromCharCode(92);
@@ -266,7 +270,7 @@ test('command: the cache is off unless asked: no directory is made, and nothing 
   } finally { rm(d); rm(cache); }
 });
 
-test('command: --cache prints what a search without it prints, cold and warm, for every query (the time and the closing sentence aside); warm, the files without a hit are answered unopened', () => {
+test('command: --cache prints what a search without it prints, cold and warm, for every query (the time and the closing sentence aside); warm, the files without a hit are answered unopened', { skip: NO_SIEVES }, () => {
   const d = corpus(), cache = tmp();
   try {
     for (const q of QUERIES) {
@@ -289,7 +293,7 @@ test('command: --cache prints what a search without it prints, cold and warm, fo
   } finally { rm(d); rm(cache); }
 });
 
-test('command: LTMS_CACHE=1 keeps and uses the sieves as --cache does; --no-cache turns them off for one search; both flags are refused', () => {
+test('command: LTMS_CACHE=1 keeps and uses the sieves as --cache does; --no-cache turns them off for one search; both flags are refused', { skip: NO_SIEVES }, () => {
   const d = corpus(), cache = tmp();
   try {
     const plain = same(ltms(['search', 'zqvabsent', d], { cache }));
@@ -309,7 +313,7 @@ test('command: LTMS_CACHE=1 keeps and uses the sieves as --cache does; --no-cach
   } finally { rm(d); rm(cache); }
 });
 
-test('command: a file changed after its sieve was kept is read again: a turn appended, and a same-size rewrite with its old times put back', () => {
+test('command: a file changed after its sieve was kept is read again: a turn appended, and a same-size rewrite with its old times put back', { skip: NO_SIEVES }, () => {
   const d = corpus(), cache = tmp();
   try {
     const warm = () => ltms(['search', '--cache', 'zqvlater', d], { cache });
@@ -334,7 +338,7 @@ test('command: a file changed after its sieve was kept is read again: a turn app
   } finally { rm(d); rm(cache); }
 });
 
-test('command: a damaged sieve, an empty one, and one of another file are passed over: the file is read, and the output is unchanged', () => {
+test('command: a damaged sieve, an empty one, and one of another file are passed over: the file is read, and the output is unchanged', { skip: NO_SIEVES }, () => {
   const d = corpus(), cache = tmp();
   try {
     const plain = same(ltms(['search', 'zqvalpha', d], { cache }));
@@ -363,7 +367,7 @@ function resealSieve(file, edit) {
   writeFileSync(file, Buffer.concat([Buffer.from(`ltms-sieve 2 ${createHash('sha256').update(z2).digest('hex')}\n`, 'latin1'), z2]));
 }
 
-test('command: a sieve kept by another ltms version, under another runtime, or with the runtime\'s files changed, is passed over and rebuilt; the output is unchanged', () => {
+test('command: a sieve kept by another ltms version, under another runtime, or with the runtime\'s files changed, is passed over and rebuilt; the output is unchanged', { skip: NO_SIEVES }, () => {
   for (const [what, edit] of [
     ['ltms version', (h) => { assert.match(h.ltms, /^\d+\.\d+\.\d+/); h.ltms = '0.0.0-other'; }],
     ['runtime', (h) => { assert.match(h.sieve.runtime, /^node .*; reading [0-9a-f]{16}$/); h.sieve.runtime = h.sieve.runtime.replace(/reading [0-9a-f]{16}$/, 'reading 0000000000000000'); }],
@@ -383,7 +387,7 @@ test('command: a sieve kept by another ltms version, under another runtime, or w
   }
 });
 
-test('command: a cache directory others can write to, or one that is a symbolic link, is not used: a notice, every file read, the output unchanged', () => {
+test('command: a cache directory others can write to, or one that is a symbolic link, is not used: a notice, every file read, the output unchanged', { skip: NO_SIEVES }, () => {
   const d = corpus(), cache = tmp();
   try {
     const plain = same(ltms(['search', 'zqvalpha', d], { cache }));
@@ -397,7 +401,7 @@ test('command: a cache directory others can write to, or one that is a symbolic 
   } finally { rm(d); rm(cache); }
 });
 
-test('command: a file named on the command line is read even when a walk kept its sieve: its own warnings print, as without --cache [S366 M14]', () => {
+test('command: a file named on the command line is read even when a walk kept its sieve: its own warnings print, as without --cache [S366 M14]', { skip: NO_SIEVES }, () => {
   const d = corpus(), cache = tmp();
   try {
     ltms(['search', '--cache', 'zqvabsent', d], { cache });
@@ -412,7 +416,7 @@ test('command: a file named on the command line is read even when a walk kept it
   } finally { rm(d); rm(cache); }
 });
 
-test('command: files named on the command line are always read, and get no sieve', () => {
+test('command: files named on the command line are always read, and get no sieve', { skip: NO_SIEVES }, () => {
   const d = corpus(), cache = tmp();
   try {
     const r = ltms(['search', '--cache', 'zqvalpha', join(d, 'a.jsonl'), join(d, 'b.jsonl')], { cache });
@@ -428,7 +432,7 @@ test('command: files named on the command line are always read, and get no sieve
 //  back exactly as written; A3 a filter over 2^31 bits is probed at every bit; A2 a long line after a phrase's first
 //  word is searched, not stopped by an internal error.
 
-const C = await import(join(root, 'dist', 'sieve-cache.js'));
+const C = await dist('sieve-cache.js');
 const KHMER_HELLO = cp(0x179f, 0x17bd, 0x179f, 0x17d2, 0x178f, 0x17b8);
 const NO_FLAGS = { problems: false, cycle: false, guessed: false };
 /** A preload for ltms's node, written into d, standing for another runtime. `versions`: process.versions reports
@@ -457,7 +461,7 @@ test('sieve G1 [A1 B1 C1]: a sieve names the runtime that read its file; one tha
   assert.equal(S.sieveMayHold({ ...s, runtime: 'another runtime' }, S.parseSearchQuery('zqvabsent', { mode: 'substring', segmenter: SEG })), true, '--substring too');
 });
 
-test('command G1 [A1 B1 C1]: sieves kept under another ICU version are not used: every file is read, the output is unchanged, and the sieves are kept again', () => {
+test('command G1 [A1 B1 C1]: sieves kept under another ICU version are not used: every file is read, the output is unchanged, and the sieves are kept again', { skip: NO_SIEVES }, () => {
   const d = corpus(), cache = tmp(), p = tmp();
   try {
     const plain = same(ltms(['search', 'zqvabsent', d], { cache }));
@@ -471,7 +475,7 @@ test('command G1 [A1 B1 C1]: sieves kept under another ICU version are not used:
   } finally { rm(d); rm(cache); rm(p); }
 });
 
-test('command G1 [A1 B1 C1]: sieves kept under a runtime that splits Khmer otherwise, with the same versions, never hide a hit: --cache prints what the search prints', () => {
+test('command G1 [A1 B1 C1]: sieves kept under a runtime that splits Khmer otherwise, with the same versions, never hide a hit: --cache prints what the search prints', { skip: NO_SIEVES }, () => {
   const d = tmp(), cache = tmp(), p = tmp();
   try {
     writeFileSync(join(d, 'k.jsonl'), sessionWith([['zqvone', `${KHMER_HELLO} zqvtwo`]]));
@@ -523,7 +527,7 @@ function keptSieve(d, sieveOf = (s) => s) {
 }
 const sieveJSON = (k) => (k ? JSON.stringify({ ...k, sieve: { ...k.sieve, words: [...k.sieve.words.bits], grams: [...k.sieve.grams.bits], ascii: [...k.sieve.ascii] } }) : 'null');
 
-test('sieve G1 [B2 C4]: a kept sieve changed by one bit, anywhere in its file, is passed over or reads back exactly as written', () => {
+test('sieve G1 [B2 C4]: a kept sieve changed by one bit, anywhere in its file, is passed over or reads back exactly as written', { skip: NO_SIEVES }, () => {
   const d = tmp();
   try {
     const { c, st, file } = keptSieve(d);
@@ -541,7 +545,7 @@ test('sieve G1 [B2 C4]: a kept sieve changed by one bit, anywhere in its file, i
   } finally { rm(d); }
 });
 
-test('sieve G1 [B2]: a sieve whose header gives a filter no bits (m 0) never rules out a word its file holds; such a header, or one with no probes (k 0), is passed over', () => {
+test('sieve G1 [B2]: a sieve whose header gives a filter no bits (m 0) never rules out a word its file holds; such a header, or one with no probes (k 0), is passed over', { skip: NO_SIEVES }, () => {
   for (const [what, edit] of [['words m 0', (s) => ({ ...s, words: { m: 0, k: 7, bits: new Uint8Array(0) } })], ['grams m 0', (s) => ({ ...s, grams: { m: 0, k: 7, bits: new Uint8Array(0) } })], ['words k 0', (s) => ({ ...s, words: { ...s.words, k: 0 } })]]) {
     const d = tmp();
     try {
@@ -582,6 +586,7 @@ test('search G1 [A2]: a phrase whose first word is followed by a line of 200,000
     settle(d);
     const plain = same(ltms(['search', '"zqvhead abs"', d], { cache }));
     assert.equal(plain.code, 0, plain.err);
+    if (NO_SIEVES) return;
     ltms(['search', '--cache', 'zqvhead', d], { cache });
     assert.deepEqual(same(ltms(['search', '--cache', '"zqvhead abs"', d], { cache })), plain);
   } finally { rm(d); rm(cache); }
@@ -589,7 +594,7 @@ test('search G1 [A2]: a phrase whose first word is followed by a line of 200,000
 
 // ---- 4. G2 (S367): performance and accounting (REPAIRS.md), each test red on the G1 build first --------------------
 
-test('command G2 [B4]: a file modified in the last five minutes gets no sieve (it will change again), and one older does; both are searched alike', () => {
+test('command G2 [B4]: a file modified in the last five minutes gets no sieve (it will change again), and one older does; both are searched alike', { skip: NO_SIEVES }, () => {
   const d = tmp(), cache = tmp();
   try {
     writeFileSync(join(d, 'live.jsonl'), sessionWith([['zqvone', 'zqvtwo']]));
@@ -609,7 +614,7 @@ test('command G2 [B4]: a file modified in the last five minutes gets no sieve (i
   } finally { rm(d); rm(cache); }
 });
 
-test('command G2 [B5]: a sieve that could not be written is not counted as kept, and the closing line says one could not be written', { skip: process.getuid?.() === 0 && 'root writes into any directory' }, () => {
+test('command G2 [B5]: a sieve that could not be written is not counted as kept, and the closing line says one could not be written', { skip: NO_SIEVES || (process.getuid?.() === 0 && 'root writes into any directory') }, () => {
   const d = corpus(), cache = tmp(), dir = join(cache, 'ltms', 'sieves');
   try {
     assert.ok(kept(ltms(['search', '--cache', 'zqvabsent', d], { cache })) >= 10, 'the first search keeps them');
@@ -623,7 +628,7 @@ test('command G2 [B5]: a sieve that could not be written is not counted as kept,
 
 // ---- 5. G3 (S367): what the cache keeps and where, and what it says (REPAIRS.md), each test red on 4130d60 first -------
 
-test('command G3 [B6 A4]: a kept sieve holds no string from its transcript: its head keeps no timestamp', () => {
+test('command G3 [B6 A4]: a kept sieve holds no string from its transcript: its head keeps no timestamp', { skip: NO_SIEVES }, () => {
   const d = corpus(), cache = tmp();
   try {
     ltms(['search', '--cache', 'zqvabsent', d], { cache });
@@ -638,7 +643,7 @@ test('command G3 [B6 A4]: a kept sieve holds no string from its transcript: its 
   } finally { rm(d); rm(cache); }
 });
 
-test('command G3 [B8]: a relative HOME, with no XDG_CACHE_HOME, keeps no sieve under the current directory: a notice, and every file read', () => {
+test('command G3 [B8]: a relative HOME, with no XDG_CACHE_HOME, keeps no sieve under the current directory: a notice, and every file read', { skip: NO_SIEVES }, () => {
   const d = corpus(), cwd = tmp();
   try {
     const e = { ...process.env, HOME: 'relhome', LTMS_CACHE: '1' };
@@ -665,7 +670,7 @@ test('command G3 [B8]: LTMS_CACHE set to anything but 0 or 1 says so, and leaves
 
 // ---- 6. G4 (S367): robustness and platform (REPAIRS.md), each test red on 8893aa0 first ------------------------------
 
-test('command G4 [B3]: a cache base others can write to is not used: a notice, every file read, nothing kept', () => {
+test('command G4 [B3]: a cache base others can write to is not used: a notice, every file read, nothing kept', { skip: NO_SIEVES }, () => {
   const d = corpus(), base = tmp();
   try {
     const plain = ltms(['search', 'zqvalpha', d], { cache: base });
@@ -677,7 +682,7 @@ test('command G4 [B3]: a cache base others can write to is not used: a notice, e
   } finally { chmodSync(base, 0o700); rm(d); rm(base); }
 });
 
-test('command G4 [B3]: a sieve that is a symbolic link, has a second name, or that others can write to is passed over and kept anew', () => {
+test('command G4 [B3]: a sieve that is a symbolic link, has a second name, or that others can write to is passed over and kept anew', { skip: NO_SIEVES }, () => {
   const d = corpus(), cache = tmp(), elsewhere = tmp();
   try {
     const plain = same(ltms(['search', 'zqvabsent', d], { cache }));
@@ -697,7 +702,7 @@ test('command G4 [B3]: a sieve that is a symbolic link, has a second name, or th
   } finally { rm(d); rm(cache); rm(elsewhere); }
 });
 
-test('command G4 [B7]: sieve files kept more than 30 days ago, and temp files a stopped search left, are removed; newer ones and files of other names stay', () => {
+test('command G4 [B7]: sieve files kept more than 30 days ago, and temp files a stopped search left, are removed; newer ones and files of other names stay', { skip: NO_SIEVES }, () => {
   const d = corpus(), cache = tmp();
   try {
     ltms(['search', '--cache', 'zqvabsent', d], { cache });
@@ -730,7 +735,7 @@ test('command G4 [B9]: on Windows, where a file\'s mode does not say who can wri
   } finally { rm(d); rm(cache); rm(p); }
 });
 
-test('command G4 [B11]: a temp file this search did not make is never removed, even when its name is taken', () => {
+test('command G4 [B11]: a temp file this search did not make is never removed, even when its name is taken', { skip: NO_SIEVES }, () => {
   const d = corpus(), cache = tmp(), p = tmp();
   try {
     // every temp name is taken by another writer the moment this search opens it
@@ -749,7 +754,7 @@ test('command G4 [B11]: a temp file this search did not make is never removed, e
 
 // ---- 7. G5 (S367): each promise its test (REPAIRS.md); each test named for the mutant it kills ------------------------
 
-test('command G5 [C5]: the cache\'s fence, four ways: sieves/ others can write to, ltms/ a symbolic link, sieves/ a symbolic link, and a cache of another user: a notice each, and no sieve', () => {
+test('command G5 [C5]: the cache\'s fence, four ways: sieves/ others can write to, ltms/ a symbolic link, sieves/ a symbolic link, and a cache of another user: a notice each, and no sieve', { skip: NO_SIEVES }, () => {
   for (const [what, setUp, node] of [
     ['sieves/ mode 0777', (c) => { mkdirSync(join(c, 'ltms', 'sieves'), { recursive: true, mode: 0o700 }); chmodSync(join(c, 'ltms', 'sieves'), 0o777); }],
     ['ltms/ a symbolic link', (c, o) => { mkdirSync(join(o, 'real', 'sieves'), { recursive: true, mode: 0o700 }); chmodSync(join(o, 'real'), 0o700); symlinkSync(join(o, 'real'), join(c, 'ltms')); }],
@@ -767,7 +772,7 @@ test('command G5 [C5]: the cache\'s fence, four ways: sieves/ others can write t
   }
 });
 
-test('command G5 [C6]: the directories are made 0700 and the sieves 0600, whatever the umask', () => {
+test('command G5 [C6]: the directories are made 0700 and the sieves 0600, whatever the umask', { skip: NO_SIEVES }, () => {
   const d = corpus(), cache = tmp(), p = tmp();
   try {
     writeFileSync(join(p, 'umask.mjs'), 'process.umask(0);\n');
@@ -793,7 +798,7 @@ test('command G5 [C9]: --no-cache=1 is refused (it takes no value); LTMS_CACHE=0
   } finally { rm(d); rm(cache); }
 });
 
-test('command G5 [C9]: a file that changed while it was read gets no sieve (its key before the read is not its key after)', () => {
+test('command G5 [C9]: a file that changed while it was read gets no sieve (its key before the read is not its key after)', { skip: NO_SIEVES }, () => {
   const d = corpus(), cache = tmp(), p = tmp();
   try {
     // each transcript gets one more line the moment it has been read

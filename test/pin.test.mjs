@@ -14,13 +14,15 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, chmodSync, constants as fsConstants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync,
+import { appendFileSync, chmodSync, closeSync, constants as fsConstants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync,
   rmSync, statSync, symlinkSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:net';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { hostname, tmpdir } from 'node:os';
+import { accessTo, closeToReading, closeToWriting, endedBy, firstLineOf, giveItself, homeEnv, IDLE, lineOf, NO_CLOSING, NO_FIFOS, NO_LINKS, NO_MODES, NO_RENAME_OVER_OPEN, NO_SH, NOT_ALLOWED,
+  otherNamesOf, permissionsOf, quotedWord as shQuoted, reopen, reopenUnder, sh, slashed, WIN } from './platform.mjs';
 // ltms runs below with the cache off (LTMS_CACHE unset), and any sieve in a directory of this file's own, removed at exit
 { const { mkdtempSync: m, rmSync: r } = await import('node:fs'); const { tmpdir: d } = await import('node:os'); const c = m((await import('node:path')).join(d(), 'ltms-test-cache-')); process.env.XDG_CACHE_HOME = c; delete process.env.LTMS_CACHE; process.on('exit', () => r(c, { recursive: true, force: true })); }
 
@@ -32,8 +34,7 @@ const VERSION = JSON.parse(readFileSync(join(here, '..', 'package.json'), 'utf8'
 // Never the real config directory: a call that leaves configDir out resolves under a temp path that does not exist.
 process.env.CLAUDE_CONFIG_DIR = join(tmpdir(), `ltms-pin-test-no-config-${process.pid}`);
 process.umask(0o022);
-const AS_ROOT = typeof process.getuid === 'function' && process.getuid() === 0;
-const NEEDS_PERMISSIONS = AS_ROOT && 'root is not stopped by file permissions';
+const NEEDS_PERMISSIONS = NO_CLOSING;
 
 // LTMS_TEST_CHUNK=<n> runs every pin of a tree's opts() with reads and writes of n bytes (PinOptions.chunkBytes), so that
 // each read crosses many chunk boundaries: the streamed read and write (S369) is held to the same tests at each size
@@ -100,7 +101,7 @@ function tree() {
     tmp, config, root, to, src, put,
     pin: (rel) => join(to, ...rel.split('/')),
     opts: (extra = {}) => ({ to, configDir: config, ...CHUNK_OPT, ...extra }),
-    clean: () => { openTree(tmp); rmSync(tmp, { recursive: true, force: true }); },
+    clean: () => { reopenUnder(tmp); openTree(tmp); rmSync(tmp, { recursive: true, force: true }); },
   };
 }
 /** Gives back the permissions a test took away, so the tree can be removed. */
@@ -118,7 +119,7 @@ function filesUnder(dir, base = dir) {
   const out = [];
   for (const e of readdirSync(dir, { withFileTypes: true })) {
     const p = join(dir, e.name);
-    if (e.isDirectory()) out.push(...filesUnder(p, base)); else out.push(p.slice(base.length + 1));
+    if (e.isDirectory()) out.push(...filesUnder(p, base)); else out.push(slashed(p.slice(base.length + 1)));
   }
   return out.sort();
 }
@@ -140,6 +141,9 @@ const plantLock = (t, body) => {
   mkdirSync(t.to, { recursive: true, mode: 0o700 });
   writeFileSync(lockOf(t), typeof body === 'string' ? body : JSON.stringify(body), { mode: 0o600 });
 };
+/** The variables that name the home directory, as they are, and put back. */
+const homeNow = () => Object.fromEntries(Object.keys(homeEnv('')).map((k) => [k, process.env[k]]));
+const homeBack = (saved) => { for (const k of Object.keys(homeEnv(''))) if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; };
 /** The pid of a process that has exited. */
 const deadPid = () => Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout);
 const checkClean = (k) => assert.deepEqual([k.k, k.mismatches, k.chainBreaks, k.unreadableLines, k.unlogged], ['checked', [], [], [], []]);
@@ -158,6 +162,13 @@ function childPin(t, paths, step, rel, action, extra = {}) {
   return r;
 }
 const KILL = "process.kill(process.pid, 'SIGKILL')";
+/** A child that killed itself at the step asked for: ended by the signal (on Windows, with exit status 1 and no signal),
+ *  and with nothing of its result written. */
+const killed = (c, what) => assert.deepEqual({ status: c.status, signal: c.signal, out: c.stdout }, { ...endedBy('SIGKILL'), out: '' }, `${what ?? 'the child'}: ${c.stderr}`);
+/** A child ended by the signal it gave itself. */
+const endedItself = (c, sig, stderr, what = sig) => assert.deepEqual({ status: c.status, signal: c.signal }, endedBy(sig), `${what}: ${stderr}`);
+/** The mode of a file or a directory the pin made, as this system shows it: on Windows every one that is not read-only. */
+const asShown = (mode) => (WIN ? 0o666 : mode);
 
 // ---- the first pin, the log, the modes ---------------------------------------------------------------------------
 
@@ -206,16 +217,16 @@ test("pin, modes under umask 022: copies and the log 0600, or the source's mode 
   const t = tree();
   try {
     const strict = `${P}/${SA}/tool-results/b000000001.txt`;
-    chmodSync(t.src(strict), 0o400);
+    chmodSync(t.src(strict), 0o400);   // on Windows: read-only, which its copy is not (no pin could rename over it)
     const seen = {};
     const r = await pinPaths([t.root], t.opts({ onStep(step, rel) {
       if (step === 'stat' && !seen.lock) seen.lock = { mode: modeOf(lockOf(t)), body: JSON.parse(readFileSync(lockOf(t), 'utf8')) };
       if (step === 'temp-written' && rel === `${Q}/${SB}.jsonl`) seen.temp = modeOf(join(t.to, Q, `.${SB}.jsonl.ltms-tmp-${process.pid}`));
     } }));
     assert.equal(r.coverage.files.new, 10);
-    for (const f of filesUnder(t.to)) assert.equal(modeOf(join(t.to, f)), f === strict ? 0o400 : 0o600, f);
-    for (const d of [t.to, ...dirsUnder(t.to)]) assert.equal(modeOf(d), 0o700, d);
-    assert.deepEqual([seen.lock.mode, seen.temp], [0o600, 0o600]);
+    for (const f of filesUnder(t.to)) assert.equal(modeOf(join(t.to, f)), asShown(f === strict ? 0o400 : 0o600), f);
+    for (const d of [t.to, ...dirsUnder(t.to)]) assert.equal(modeOf(d), asShown(0o700), d);
+    assert.deepEqual([seen.lock.mode, seen.temp], [asShown(0o600), asShown(0o600)]);
     // S368: on Linux the lock also names the boot and the PID namespace (read here from /proc)
     const linux = process.platform === 'linux';
     assert.deepEqual(Object.keys(seen.lock.body), ['pid', 'host', 'started', ...(linux ? ['boot', 'pidns'] : [])]);
@@ -246,11 +257,11 @@ test('pin, the fast path: a file whose size and mtime equal its last line is not
   try {
     await pinPaths([t.root], t.opts());
     const rel = `${Q}/${SB}.jsonl`;
-    chmodSync(t.src(rel), 0o000);
+    closeToReading(t.src(rel));
     const fast = await pinPaths([t.root], t.opts());
     assert.deepEqual([fast.failures, fast.coverage.files], [[], counts({ seen: 10, unchanged: 10 })]);
     const slow = await pinPaths([t.root], t.opts({ rehash: true }));
-    assert.deepEqual(slow.failures, [{ path: t.src(rel), rel, op: 'read', code: 'EACCES' }]);
+    assert.deepEqual(slow.failures, [{ path: t.src(rel), rel, op: 'read', code: NOT_ALLOWED }]);
     assert.deepEqual(slow.coverage.files, counts({ seen: 10, unchanged: 9, failed: 1 }));
   } finally { t.clean(); }
 });
@@ -445,12 +456,12 @@ test('pin, paths resolve against the current directory, and rel is measured from
 });
 
 test("pin, the default root is <config>/projects: $CLAUDE_CONFIG_DIR, else (also when it is empty) the home directory's .claude", async () => {
-  const t = tree(), saved = { c: process.env.CLAUDE_CONFIG_DIR, h: process.env.HOME };
+  const t = tree(), saved = { c: process.env.CLAUDE_CONFIG_DIR, ...homeNow() };
   try {
     process.env.CLAUDE_CONFIG_DIR = t.config;
     assert.equal((await pinPaths([t.src(Q)], { to: t.to })).coverage.root, t.root);
     const home = join(t.tmp, 'home'); mkdirSync(home); symlinkSync(t.config, join(home, '.claude'));
-    process.env.HOME = home;
+    Object.assign(process.env, homeEnv(home));
     for (const unset of [undefined, '']) {
       if (unset === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = unset;
       const r = await pinPaths([t.src(Q)], { to: t.to });
@@ -460,7 +471,7 @@ test("pin, the default root is <config>/projects: $CLAUDE_CONFIG_DIR, else (also
     }
   } finally {
     process.env.CLAUDE_CONFIG_DIR = saved.c;
-    if (saved.h === undefined) delete process.env.HOME; else process.env.HOME = saved.h;
+    homeBack(saved);
     t.clean();
   }
 });
@@ -516,7 +527,7 @@ test('pin, inside is measured on real paths: through a symlink to the config dir
     }
     // CLAUDE beside claude is another directory only where the file system tells case apart: not on macOS or Windows
     for (const to of [`${t.config}-pins`, join(t.config, 'projects', '..', '..', 'elsewhere'), ...(process.platform === 'linux' ? [cased] : [])]) {
-      const r = await pinPaths([t.src(Q)], t.opts({ to, platform: 'linux' }));
+      const r = await pinPaths([t.src(Q)], t.opts({ to, platform: WIN ? 'win32' : 'linux' }));   // linux's rules fsync a directory, which Windows refuses
       assert.deepEqual([r.k, r.coverage?.files.new], ['pinned', 1], to);
     }
   } finally { t.clean(); }
@@ -550,16 +561,16 @@ test('pin, a source or a directory that cannot be read is one failure each; the 
   const t = tree();
   try {
     const rel = `${P}/sess-named.jsonl`;
-    chmodSync(t.src(rel), 0o000);
+    closeToReading(t.src(rel));
     const r = await pinPaths([t.root], t.opts());
-    assert.deepEqual(r.failures, [{ path: t.src(rel), rel, op: 'read', code: 'EACCES' }]);
+    assert.deepEqual(r.failures, [{ path: t.src(rel), rel, op: 'read', code: NOT_ALLOWED }]);
     assert.deepEqual([r.coverage.files, r.coverage.failures], [counts({ seen: 10, new: 9, failed: 1 }), 1]);
     assert.equal(existsSync(t.pin(rel)), false);
-    chmodSync(t.src(rel), 0o600);
+    reopen(t.src(rel), 0o600);
     const dir = `${P}/${SA}/tool-results`;
-    chmodSync(t.src(dir), 0o000);
+    closeToReading(t.src(dir));
     const d = await pinPaths([t.root], t.opts());
-    assert.deepEqual(d.failures, [{ path: t.src(dir), rel: dir, op: 'walk', code: 'EACCES' }]);
+    assert.deepEqual(d.failures, [{ path: t.src(dir), rel: dir, op: 'walk', code: NOT_ALLOWED }]);
     // a directory is not a source file: its failure is counted in failures, outside seen
     assert.deepEqual([d.coverage.files, d.coverage.failures], [counts({ seen: 9, new: 1, unchanged: 8 }), 1]);
     assert.equal(d.coverage.keptSourceGone, 0);   // a source that cannot be looked at is not gone
@@ -665,8 +676,8 @@ test('pin, the lock: removed on SIGINT, SIGTERM and SIGHUP, the pin stopping bet
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     const t = tree();
     try {
-      const c = childPin(t, [t.root], 'logged', RELS[0], `process.kill(process.pid, '${sig}')`);
-      assert.equal(c.signal, sig, `${sig}: status ${c.status}, ${c.stderr}`);
+      const c = childPin(t, [t.root], 'logged', RELS[0], giveItself(sig));
+      endedItself(c, sig, c.stderr);
       assert.equal(existsSync(lockOf(t)), false, sig);
       assert.deepEqual(logLines(t.to).map((l) => [l.how, l.rel]), [['root', undefined], ['new', RELS[0]]], sig);
       assert.deepEqual(filesUnder(t.to), ['PINS.log', RELS[0]].sort(), sig);
@@ -688,7 +699,7 @@ test('recovery: a crash after the temp file is written; the next pin takes the l
     await pinPaths([t.root], t.opts());
     appendFileSync(t.src(rel), L3);
     const c = childPin(t, [t.root], 'temp-written', rel, KILL);
-    assert.equal(c.signal, 'SIGKILL', c.stderr);
+    killed(c);
     const temp = join(t.to, P, `.${SA}.jsonl.ltms-tmp-${c.pid}`);
     assert.equal(readFileSync(temp, 'utf8'), L1 + L2 + L3);
     assert.equal(readFileSync(t.pin(rel), 'utf8'), L1 + L2);
@@ -712,7 +723,7 @@ test('recovery: a crash after the rename and before the log line; the next pin a
       await pinPaths([t.root], t.opts());
       change(t.src(rel));
       const c = childPin(t, [t.root], 'renamed', rel, KILL);
-      assert.equal(c.signal, 'SIGKILL', c.stderr);
+      killed(c);
       assert.equal(readFileSync(t.pin(rel), 'utf8'), neu, kind);
       assert.equal(logLines(t.to).filter((l) => l.rel === rel).length, 1, kind);
       const kept = kind.startsWith('rewritten') ? `${Q}/${SB}.superseded-${sha12(old)}.jsonl` : undefined;
@@ -734,7 +745,7 @@ test('recovery: a crash between the link and the rename; the kept copy gets its 
     await pinPaths([t.root], t.opts());
     writeFileSync(t.src(rel), L4);
     const c = childPin(t, [t.root], 'linked', rel, KILL);
-    assert.equal(c.signal, 'SIGKILL', c.stderr);
+    killed(c);
     assert.equal(statSync(t.pin(kept)).ino, statSync(t.pin(rel)).ino);
     const r = await pinPaths([t.root], t.opts());
     assert.deepEqual(r.lines.map((l) => [l.how, l.rel]), [['takeover', undefined], ['recovered', keptNew], ['recovered', kept], ['rewritten', rel]]);
@@ -785,29 +796,34 @@ test('recovery: a file of the pin that no line names gets a recovered line; a co
   } finally { t.clean(); }
 });
 
-test('win32: a rename failing with EACCES is retried for a bounded time, then given up; on linux it is a failure at once', { skip: NEEDS_PERMISSIONS }, async () => {
+test('win32: a rename failing with EACCES is retried for a bounded time, then given up; on linux it is a failure at once', { skip: !WIN && NEEDS_PERMISSIONS }, async () => {
   const rel = `${Q}/${SB}.jsonl`;
   const run = async (platform, restoreAt) => {
     const t = tree();
+    // what refuses the rename: a directory that cannot be written; on Windows what does it there, another program holding
+    // the copy open (as a scanner or an indexer does for a moment)
+    let held = null;
+    const refuse = () => { if (WIN) held = openSync(t.pin(rel), 'r'); else chmodSync(join(t.to, Q), 0o500); };
+    const allow = () => { if (!WIN) chmodSync(join(t.to, Q), 0o700); else if (held !== null) { closeSync(held); held = null; } };
     try {
       await pinPaths([t.root], t.opts());
       appendFileSync(t.src(rel), L4);
       let retries = 0;
       const t0 = Date.now();
       const r = await pinPaths([t.root], t.opts({ platform, onStep(step, s) {
-        if (s === rel && step === 'temp-written') chmodSync(join(t.to, Q), 0o500);
-        if (s === rel && step === 'rename-retry' && ++retries === restoreAt) chmodSync(join(t.to, Q), 0o700);
+        if (s === rel && step === 'temp-written') refuse();
+        if (s === rel && step === 'rename-retry' && ++retries === restoreAt) allow();
       } }));
-      chmodSync(join(t.to, Q), 0o700);
+      allow();
       return { r, retries, ms: Date.now() - t0, copy: readFileSync(t.pin(rel), 'utf8'), t: { pin: t.pin(rel) } };
-    } finally { t.clean(); }
+    } finally { allow(); t.clean(); }
   };
   const ok = await run('win32', 2);
   assert.deepEqual([ok.retries, ok.r.failures, ok.r.coverage.files.grown, ok.copy], [2, [], 1, L1 + L2 + L3 + L4]);
   const lin = await run('linux', 1);
-  assert.deepEqual([lin.retries, lin.r.failures, lin.copy], [0, [{ path: lin.t.pin, rel, op: 'write', code: 'EACCES' }], L1 + L2 + L3]);
+  assert.deepEqual([lin.retries, lin.r.failures, lin.copy], [0, [{ path: lin.t.pin, rel, op: 'write', code: NOT_ALLOWED }], L1 + L2 + L3]);
   const gave = await run('win32', Infinity);
-  assert.deepEqual([gave.r.failures, gave.copy], [[{ path: gave.t.pin, rel, op: 'write', code: 'EACCES' }], L1 + L2 + L3]);
+  assert.deepEqual([gave.r.failures, gave.copy], [[{ path: gave.t.pin, rel, op: 'write', code: NOT_ALLOWED }], L1 + L2 + L3]);
   assert.ok(gave.retries > 2 && gave.ms < 10000, `${gave.retries} retries in ${gave.ms} ms`);
 });
 
@@ -848,7 +864,7 @@ test('pin, a copy found holding other bytes of the same size at a rewrite: a rec
   }
 });
 
-test('pin, a symbolic link planted at a temp file\'s name is never written through: the write fails with EEXIST and the file it names is untouched', { skip: process.platform === 'win32' && 'symbolic links need privileges on win32' }, async () => {
+test('pin, a symbolic link planted at a temp file\'s name is never written through: the write fails with EEXIST and the file it names is untouched', { skip: NO_LINKS }, async () => {
   const t = tree();
   try {
     const rel = `${Q}/${SB}.jsonl`, victim = join(t.tmp, 'victim.txt');
@@ -882,17 +898,18 @@ test('pin, failures of the pin directory itself: to cannot be made, the lock can
     const bad = join(t.tmp, 'a-file', 'pins');
     const m = await pinPaths([t.root], t.opts({ to: bad }));
     assert.deepEqual([m.k, m.failures, m.coverage.files, m.coverage.failures], ['pinned', [{ path: bad, rel: null, op: 'to', code: 'ENOTDIR' }], counts({}), 1]);
-    mkdirSync(t.to, { mode: 0o500 });
+    mkdirSync(t.to);
+    closeToWriting(t.to);
     const l = await pinPaths([t.root], t.opts());
-    assert.deepEqual(l.failures, [{ path: lockOf(t), rel: null, op: 'lock', code: 'EACCES' }]);
+    assert.deepEqual(l.failures, [{ path: lockOf(t), rel: null, op: 'lock', code: NOT_ALLOWED }]);
     assert.deepEqual(readdirSync(t.to), []);
-    chmodSync(t.to, 0o700);
+    reopen(t.to, 0o700);
     await pinPaths([t.root], t.opts());
     const rel = `${Q}/${SB}.jsonl`, logPath = join(t.to, 'PINS.log');
     appendFileSync(t.src(rel), L4);
     chmodSync(logPath, 0o400);
     const g = await pinPaths([t.root], t.opts());
-    assert.deepEqual(g.failures, [{ path: logPath, rel: null, op: 'log', code: 'EACCES' }]);
+    assert.deepEqual(g.failures, [{ path: logPath, rel: null, op: 'log', code: NOT_ALLOWED }]);
     assert.ok(g.notices.some((n) => n.includes('could not be written')), g.notices.join(' | '));
     assert.equal(readFileSync(t.pin(rel), 'utf8'), L1 + L2 + L3 + L4);   // renamed into place before its line failed
     assert.equal(existsSync(lockOf(t)), false);
@@ -1038,10 +1055,10 @@ test('pin, a signal the moment the lock is made: the listeners are there before 
       const link = fs.linkSync;
       fs.linkSync = function (from, to) {
         const r = link.apply(this, arguments);
-        if (String(to).endsWith('.ltms-pin.lock')) process.kill(process.pid, 'SIGTERM');
+        if (String(to).endsWith('.ltms-pin.lock')) ${giveItself('SIGTERM')};
         return r;
       };`);
-    assert.equal(c.signal, 'SIGTERM', `status ${c.status}: ${c.stderr}`);
+    endedItself(c, 'SIGTERM', c.stderr);
     assert.equal(existsSync(lockOf(t)), false, 'the lock is left');
     // it stopped between two files, early: when the signal is seen depends on the event loop (none pinned on Node 26,
     // one on Node 20, measured), so only that it stopped, and that what it pinned is whole and logged
@@ -1061,7 +1078,7 @@ test('pin, a signal the moment the pin has finished: the lock is removed before 
         if (event === 'SIGTERM' && !sent) { sent = true; process.kill(process.pid, 'SIGTERM'); }
         return r;
       };`);
-    assert.equal(c.signal, 'SIGTERM', `status ${c.status}: ${c.stderr}`);
+    endedItself(c, 'SIGTERM', c.stderr);
     assert.equal(existsSync(lockOf(t)), false, 'the lock is left');
     assert.deepEqual(logLines(t.to).filter((l) => l.how === 'new').map((l) => l.rel), RELS);   // the pin had finished
   } finally { t.clean(); }
@@ -1073,15 +1090,15 @@ test('pin, a signal while waiting for the lock ends the wait at once; the other 
     const holder = { pid: process.pid, host: hostname(), started: '2026-11-08T10:00:00.000Z' };   // this test's process: alive
     plantLock(t, holder);
     const t0 = Date.now();
-    const c = childPinPatched({ ...t, opts: () => t.opts({ lockWaitMs: 20000 }) }, [t.root], `setTimeout(() => process.kill(process.pid, 'SIGINT'), 300);`);
-    assert.equal(c.signal, 'SIGINT', `status ${c.status}: ${c.stderr}`);
+    const c = childPinPatched({ ...t, opts: () => t.opts({ lockWaitMs: 20000 }) }, [t.root], `setTimeout(() => ${giveItself('SIGINT')}, 300);`);
+    endedItself(c, 'SIGINT', c.stderr);
     assert.ok(Date.now() - t0 < 10000, `the wait went on for ${Date.now() - t0} ms after the signal`);
     assert.equal(readFileSync(lockOf(t), 'utf8'), JSON.stringify(holder));
     assert.deepEqual(readdirSync(t.to), ['.ltms-pin.lock']);   // no ..ltms-pin.lock.ltms-tmp-<pid> left
   } finally { t.clean(); }
 });
 
-test("pin, a symbolic link planted at the lock's temp file name is removed, never written through: the file it names is untouched (pin[0])", { skip: process.platform === 'win32' && 'symbolic links need privileges on win32' }, async () => {
+test("pin, a symbolic link planted at the lock's temp file name is removed, never written through: the file it names is untouched (pin[0])", { skip: NO_LINKS }, async () => {
   const t = tree();
   try {
     await pinPaths([t.root], t.opts());
@@ -1096,7 +1113,7 @@ test("pin, a symbolic link planted at the lock's temp file name is removed, neve
   } finally { t.clean(); }
 });
 
-test("pin, a link put at the lock's temp file name between its removal and its making (a race, simulated) is not written through either: 'wx' refuses it, and the lock is a failure (pin[0])", { skip: process.platform === 'win32' && 'symbolic links need privileges on win32' }, async () => {
+test("pin, a link put at the lock's temp file name between its removal and its making (a race, simulated) is not written through either: 'wx' refuses it, and the lock is a failure (pin[0])", { skip: NO_LINKS }, async () => {
   const t = tree();
   try {
     const victim = join(t.tmp, 'victim.txt');
@@ -1115,7 +1132,7 @@ test("pin, a link put at the lock's temp file name between its removal and its m
   } finally { t.clean(); }
 });
 
-test('pin, a directory inside the pin that is a symbolic link is never written through: each file under it is a failure (symlink-in-pin), what it leads to is untouched, and PINS.log does not grow (pin[1])', { skip: process.platform === 'win32' && 'symbolic links need privileges on win32' }, async () => {
+test('pin, a directory inside the pin that is a symbolic link is never written through: each file under it is a failure (symlink-in-pin), what it leads to is untouched, and PINS.log does not grow (pin[1])', { skip: NO_LINKS }, async () => {
   const t = tree();
   try {
     await pinPaths([t.root], t.opts());
@@ -1282,22 +1299,22 @@ test("pin, the files under a session directory's mcp-tasks/ are pinned, as the c
 });
 
 test("claudeConfigDir: $CLAUDE_CONFIG_DIR, else (also when it is empty) the home directory's .claude, and which of the two (merge 10)", () => {
-  const saved = { c: process.env.CLAUDE_CONFIG_DIR, h: process.env.HOME };
+  const saved = { c: process.env.CLAUDE_CONFIG_DIR, ...homeNow() };
   try {
     process.env.CLAUDE_CONFIG_DIR = '/an/invented/config';
     assert.deepEqual(claudeConfigDir(), { path: '/an/invented/config', fromEnv: true });
-    process.env.HOME = '/an/invented/home';
+    Object.assign(process.env, homeEnv('/an/invented/home'));
     for (const unset of [undefined, '']) {
       if (unset === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = unset;
       assert.deepEqual(claudeConfigDir(), { path: join('/an/invented/home', '.claude'), fromEnv: false }, JSON.stringify(unset));
     }
   } finally {
     process.env.CLAUDE_CONFIG_DIR = saved.c;
-    if (saved.h === undefined) delete process.env.HOME; else process.env.HOME = saved.h;
+    homeBack(saved);
   }
 });
 
-test('pin, a pin directory open to other users is pinned into, with a notice giving its mode and the chmod command; at 0700, no notice (pin[15])', { skip: process.platform === 'win32' && 'modes do not apply on win32' }, async () => {
+test('pin, a pin directory open to other users is pinned into, with a notice giving its mode and the chmod command; at 0700, no notice (pin[15])', { skip: NO_MODES }, async () => {
   const t = tree();
   try {
     mkdirSync(t.to);
@@ -1412,7 +1429,7 @@ test('check: an empty file pinned (a 0-byte version) checks clean (M19)', async 
   } finally { t.clean(); }
 });
 
-test('pin, a symbolic link met twice (listed in a project directory given, and as the <sid>/ of a <sid>.jsonl given) is counted once (M20)', { skip: process.platform === 'win32' && 'symbolic links need privileges on win32' }, async () => {
+test('pin, a symbolic link met twice (listed in a project directory given, and as the <sid>/ of a <sid>.jsonl given) is counted once (M20)', { skip: NO_LINKS }, async () => {
   const t = tree();
   try {
     const U = '2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d';
@@ -1424,9 +1441,9 @@ test('pin, a symbolic link met twice (listed in a project directory given, and a
   } finally { t.clean(); }
 });
 
-test("pin, a waiting pin whose lock temp file is removed writes it again, and takes the lock when it is free (M28)", { skip: process.platform === 'win32' && 'needs sleep(1) as a running process' }, async () => {
+test("pin, a waiting pin whose lock temp file is removed writes it again, and takes the lock when it is free (M28)", async () => {
   const t = tree();
-  const holder = spawn('sleep', ['20']);
+  const holder = spawn(...IDLE);
   try {
     plantLock(t, { pid: holder.pid, host: hostname(), started: '2026-11-08T10:00:00.000Z' });
     const p = pinPaths([t.src(Q)], t.opts({ lockWaitMs: 10000 }));
@@ -1493,13 +1510,16 @@ const REHASH = 'To write back into the current copies what their sources still h
 const REHASH_FIRST = 'To pin them, first run the --rehash command above: a pin run before it may record a damaged copy as a version. ltms pin --check, run again, then says what remains.';
 /** The --rehash command at the end of --check's closing line, as printed, or null when the line gives none. */
 const rehashOf = (err) => err.split('\n').find((l) => l.includes(REHASH))?.split(`${REHASH} `)[1] ?? null;
-/** A command line ltms printed, run by /bin/sh as a user pastes it, with ltms a function that runs this build. */
+/** A command line ltms printed, run by sh as a user pastes it, with ltms a function that runs this build. */
 function runPrinted(t, line) {
-  const sh = spawnSync('/bin/sh', ['-c', `ltms() { "$PIN_TEST_NODE" "$PIN_TEST_CLI" "$@"; }; ${line}`], { encoding: 'utf8', cwd: t.tmp, timeout: 60000,
+  const r = sh(`ltms() { "$PIN_TEST_NODE" "$PIN_TEST_CLI" "$@"; }; ${line}`, { cwd: t.tmp, timeout: 60000,
     env: { ...process.env, CLAUDE_CONFIG_DIR: t.config, PIN_TEST_NODE: process.execPath, PIN_TEST_CLI: CLI } });
-  if (sh.error) throw sh.error;
-  return { code: sh.status, out: sh.stdout ?? '', err: sh.stderr ?? '' };
+  if (r.error) throw r.error;
+  return { code: r.status, out: r.stdout ?? '', err: r.stderr ?? '' };
 }
+/** The same for a pin that meets a file closed to this user: on Windows run as it is, not from Git Bash, whose programs
+ *  (and what they start) read past access lists when an administrator runs them. */
+const runOnClosed = (t, line, args) => (WIN ? ltms(t, args) : runPrinted(t, line));
 const COVERAGE_KEYS = ['k', 'root', 'to', 'files', 'failures', 'partial', 'skipped', 'bytesCopied', 'keptSourceGone', 'lastLog', 'ms'];
 const FILES_KEYS = ['seen', 'new', 'grown', 'rewritten', 'unchanged', 'notCopied', 'failed'];
 const SKIPPED_KEYS = ['notSessionShaped', 'symlinks', 'memory', 'git'];
@@ -1549,7 +1569,7 @@ test('ltms pin <path> --to <dir>: exit 0; stdout is one coverage line, its field
       skipped: BASE_SKIPPED, bytesCopied: BYTES, keptSourceGone: 0, lastLog: logLines(t.to).at(-1).t, ms: 0 });
     assert.ok(Number.isInteger(c.ms) && c.ms >= 0);
     for (const rel of RELS) assert.deepEqual(readFileSync(t.pin(rel)), Buffer.from(PINNED[rel]), rel);
-    assert.deepEqual([modeOf(t.to), modeOf(join(t.to, 'PINS.log'))], [0o700, 0o600]);
+    assert.deepEqual([modeOf(t.to), modeOf(join(t.to, 'PINS.log'))], [asShown(0o700), asShown(0o600)]);
     const again = ltms(t, ['pin', t.root, '--to', t.to]);
     assert.deepEqual([again.code, again.err, rowsOf(again.out).length, rowsOf(again.out)[0].files], [0, '', 1, counts({ seen: 10, unchanged: 10 })]);
   } finally { t.clean(); }
@@ -1621,7 +1641,7 @@ test("ltms pin, the default config directory: $CLAUDE_CONFIG_DIR, else (also whe
     const home = join(t.tmp, 'home'), config = join(home, '.claude');
     mkdirSync(join(config, 'projects', 'proj'), { recursive: true });
     writeFileSync(join(config, 'projects', 'proj', `${SA}.jsonl`), L1);
-    for (const env of [{ HOME: home, CLAUDE_CONFIG_DIR: '' }, { HOME: home, CLAUDE_CONFIG_DIR: undefined }]) {
+    for (const env of [{ ...homeEnv(home), CLAUDE_CONFIG_DIR: '' }, { ...homeEnv(home), CLAUDE_CONFIG_DIR: undefined }]) {
       const e = ltms(t, ['pin'], { env });
       assert.equal(e.code, 2);
       assert.ok(e.err.includes(`outside Claude Code's config directory '${config}', e.g. ltms pin '${join(config, 'projects')}' --to ~/claude-pins`), e.err);
@@ -1630,7 +1650,7 @@ test("ltms pin, the default config directory: $CLAUDE_CONFIG_DIR, else (also whe
       assert.equal(rowsOf(r.out)[0].root, join(config, 'projects'));
       rmSync(join(t.tmp, 'home-pins'), { recursive: true, force: true });
     }
-    const set = ltms(t, ['pin'], { env: { HOME: home } });   // the tree's config, set by the helper
+    const set = ltms(t, ['pin'], { env: homeEnv(home) });   // the tree's config, set by the helper
     assert.ok(set.err.includes(`config directory '${t.config}'`), set.err);
   } finally { t.clean(); }
 });
@@ -1708,7 +1728,7 @@ test("ltms pin, refusals: exit 2, nothing on stdout, nothing written; the librar
     mkdirSync(bad);
     writeFileSync(join(bad, 'PINS.log'), 'not a log line\n');
     refused(['pin', t.src(Q), '--to', bad], `'${join(bad, 'PINS.log')}' opens with another line`,
-      ` Look at its first line: head -n 1 '${join(bad, 'PINS.log')}'; to start a pin elsewhere, give another --to.`);
+      ` Look at its first line: ${firstLineOf(join(bad, 'PINS.log'))}; to start a pin elsewhere, give another --to.`);
     assert.deepEqual(readdirSync(bad), ['PINS.log']);
   } finally { t.clean(); }
 });
@@ -1758,7 +1778,9 @@ test("ltms pin --from-hook, each bad input on standard input: exit 2, nothing wr
       [{ input: JSON.stringify({ transcript_path: true }) }, 'its transcript_path is not a path (a boolean)'],
       [{ input: 'true' }, 'standard input holds JSON that is not an object (a boolean)'],
     ];
-    const byHand = ` In a hook, Claude Code writes that JSON; to try it by hand: printf '%s\\n' '{"transcript_path":"${t.root}/<project>/<session>.jsonl"}' | ltms pin --from-hook --to '${t.to}'\n`;
+    // on Windows echo, which Git Bash and PowerShell both have, and which reads no backslash in either
+    const example = JSON.stringify({ transcript_path: join(t.root, '<project>', '<session>.jsonl') });
+    const byHand = ` In a hook, Claude Code writes that JSON; to try it by hand: ${WIN ? 'echo' : "printf '%s\\n'"} '${example}' | ltms pin --from-hook --to '${t.to}'\n`;
     for (const [opts, why] of cases) {
       const r = ltms(t, ['pin', '--from-hook', '--to', t.to], opts);
       assert.deepEqual([r.code, r.out], [2, ''], why);
@@ -1786,15 +1808,15 @@ test('ltms pin, a source that cannot be read: exit 1; a failure line after the c
   const t = tree();
   try {
     const rel = `${Q}/${SB}.jsonl`;
-    chmodSync(t.src(rel), 0o000);
+    closeToReading(t.src(rel));
     const r = ltms(t, ['pin', t.root, '--to', t.to]);
     assert.equal(r.code, 1);
     const rows = rowsOf(r.out);
     assert.deepEqual(rows.map((o) => o.k), ['coverage', 'failure']);
     assert.deepEqual([rows[0].files, rows[0].failures], [counts({ seen: 10, new: 9, failed: 1 }), 1]);
     assert.deepEqual(Object.keys(rows[1]), ['k', 'path', 'rel', 'op', 'code']);
-    assert.deepEqual(rows[1], { k: 'failure', path: t.src(rel), rel, op: 'read', code: 'EACCES' });
-    assert.equal(r.err, `ltms pin: 1 failure, each named on stdout ("k":"failure": the path, the step and the error code; the first: read '${t.src(rel)}', EACCES). Every file pinned is whole and in PINS.log; once the cause is fixed, the same command pins the rest.\n`);
+    assert.deepEqual(rows[1], { k: 'failure', path: t.src(rel), rel, op: 'read', code: NOT_ALLOWED });
+    assert.equal(r.err, `ltms pin: 1 failure, each named on stdout ("k":"failure": the path, the step and the error code; the first: read '${t.src(rel)}', ${NOT_ALLOWED}). Every file pinned is whole and in PINS.log; once the cause is fixed, the same command pins the rest.\n`);
   } finally { t.clean(); }
 });
 
@@ -1866,7 +1888,7 @@ test('ltms pin --check: a changed copy, a changed log line and a line that is no
     assert.deepEqual([rows[0].mismatches, rows[0].chainBreaks, rows[0].unreadableLines], [1, 0, 0]);
     assert.deepEqual(rows.slice(1), [{ k: 'mismatch', rel, copy: rel, line, want: { bytes: len(A3), sha256: sha(A3) }, got: { bytes: len(B3), sha256: sha(B3) } }]);
     assert.deepEqual(Object.keys(rows[1]), ['k', 'rel', 'copy', 'line', 'want', 'got']);
-    assert.equal(r.err, `ltms pin: '${t.to}' does not hold what '${log}' records: 1 mismatch, 0 chain breaks and 0 lines that are not log lines, each on stdout with its line in PINS.log. To read the first: sed -n '${line}p' '${log}'. ${REHASH} ltms pin '${t.src(Q)}' --to '${t.to}' --root '${t.root}' --rehash\n`);
+    assert.equal(r.err, `ltms pin: '${t.to}' does not hold what '${log}' records: 1 mismatch, 0 chain breaks and 0 lines that are not log lines, each on stdout with its line in PINS.log. To read the first: ${lineOf(log, line)}. ${REHASH} ltms pin '${t.src(Q)}' --to '${t.to}' --root '${t.root}' --rehash\n`);
     // the command it gives, run: the copy is written again from its source, and the pin checks clean
     const fix = ltms(t, ['pin', t.src(Q), '--to', t.to, '--root', t.root, '--rehash']);
     assert.deepEqual([fix.code, readFileSync(t.pin(rel), 'utf8')], [0, A3], fix.err);
@@ -1958,7 +1980,7 @@ test('ltms pin --check: an unlogged file, a temp file, a lock, and sources missi
     const f = ltms(t, ['pin', '--check', t.to, '--root', none]);
     assert.equal(f.code, 1);
     assert.deepEqual(rowsOf(f.out)[0].staleness, { root: none, fromLog: false, sources: 0, missing: 0, longer: 0, unfinished: 0, projectsNotPinned: 0, failed: 1, tooLarge: 0 });
-    assert.ok(f.err.includes(`ltms pin: the root '${none}' could not be read (ENOENT), so no file under it was counted, and the counts of files missing from the pin are short of the truth. Check it: ls -ld '${none}'\n`), f.err);
+    assert.ok(f.err.includes(`ltms pin: the root '${none}' could not be read (ENOENT), so no file under it was counted, and the counts of files missing from the pin are short of the truth. Check it: ${permissionsOf(none, 'directory')}\n`), f.err);
     const n = ltms(t, ['pin', '--check', t.tmp]);
     assert.deepEqual([n.code, n.out], [2, '']);
     assert.equal(n.err, `ltms pin: '${t.tmp}' holds no PINS.log, so it is not a pin this check can read. Give the directory a pin wrote into (the --to of ltms pin): ltms pin --check <dir>\n`);
@@ -1966,6 +1988,8 @@ test('ltms pin --check: an unlogged file, a temp file, a lock, and sources missi
 });
 
 test('ltms pin, SIGTERM while pinning: the process ends by the signal (or has finished); either way no lock is left, the pin checks clean, and the next pin completes it', async () => {
+  // On Windows a signal from another process ends this one at once, whatever it listens for: the lock can be left, and
+  // a temp file; there too every copy is whole and logged, or the next pin settles it, and takes the lock over
   const t = tree();
   try {
     for (let i = 0; i < 400; i++) t.put(`${P}/${SA}/tool-results/c${String(i).padStart(8, '0')}.txt`, `invented output ${i}\n`);
@@ -1981,14 +2005,20 @@ test('ltms pin, SIGTERM while pinning: the process ends by the signal (or has fi
     const lock = existsSync(lockOf(t)) ? readFileSync(lockOf(t), 'utf8') : null;
     const ending = `code ${code}, signal ${signal}, child pid ${child.pid}, the lock ${lock === null ? 'removed' : `left, holding ${lock}`}, PINS.log ${existsSync(join(t.to, 'PINS.log')) ? 'made' : 'not made'}`;
     assert.ok(signal === 'SIGTERM' || code === 0, ending);
-    assert.equal(lock, null, ending);
-    const k = ltms(t, ['pin', '--check', t.to]);
-    assert.equal(k.code, 0, k.err);
-    assert.deepEqual([rowsOf(k.out)[0].mismatches, rowsOf(k.out)[0].chainBreaks], [0, 0]);
+    if (!WIN) {
+      assert.equal(lock, null, ending);
+      const k = ltms(t, ['pin', '--check', t.to]);
+      assert.equal(k.code, 0, k.err);
+      assert.deepEqual([rowsOf(k.out)[0].mismatches, rowsOf(k.out)[0].chainBreaks], [0, 0]);
+    }
     const again = ltms(t, ['pin', t.root, '--to', t.to]);
     assert.equal(again.code, 0, again.err);
+    if (WIN && lock !== null) assert.ok(again.err.includes(`took over the lock '${lockOf(t)}': pid ${child.pid} `), again.err);
+    assert.equal(existsSync(lockOf(t)), false);
     assert.equal(rowsOf(again.out)[0].files.seen, 410);
-    assert.deepEqual(rowsOf(ltms(t, ['pin', '--check', t.to]).out)[0].staleness.missing, 0);
+    const after = ltms(t, ['pin', '--check', t.to]);
+    assert.equal(after.code, 0, after.err);
+    assert.deepEqual(rowsOf(after.out)[0].staleness.missing, 0);
   } finally { t.clean(); }
 });
 
@@ -2008,14 +2038,14 @@ test("ltms pin, a --to that is a file, or that holds files and no PINS.log: exit
     writeFileSync(join(held, 'mine.txt'), 'an invented file of my own');
     const h = ltms(t, ['pin', t.src(Q), '--to', held]);
     assert.deepEqual([h.code, h.out], [2, '']);
-    assert.equal(h.err, `ltms pin: the pin directory '${held}' already holds 'mine.txt', and no PINS.log: it is not a pin, and pin does not write among files it did not make. Pin into a directory of its own, e.g. ltms pin '${t.src(Q)}' --to '${join(held, 'claude-pins')}'; what it holds now: ls -A '${held}'\n`);
+    assert.equal(h.err, `ltms pin: the pin directory '${held}' already holds 'mine.txt', and no PINS.log: it is not a pin, and pin does not write among files it did not make. Pin into a directory of its own, e.g. ltms pin '${t.src(Q)}' --to '${join(held, 'claude-pins')}'; what it holds now: ls -A '${held}'${WIN ? ` (in PowerShell: ls -Force '${held}')` : ''}\n`);
     assert.deepEqual(readdirSync(held), ['mine.txt']);
     const again = ltms(t, ['pin', t.src(Q), '--to', join(held, 'claude-pins')]);
     assert.deepEqual([again.code, rowsOf(again.out)[0].files.new], [0, 1], again.err);
   } finally { t.clean(); }
 });
 
-test('ltms pin, a pin directory whose name holds a quote: the next command it prints is one the shell reads back, and it runs (pin[14])', { skip: process.platform === 'win32' && 'needs /bin/sh' }, () => {
+test('ltms pin, a pin directory whose name holds a quote: the next command it prints is one the shell reads back, and it runs (pin[14])', { skip: NO_SH }, () => {
   const t = tree();
   try {
     const to = join(t.tmp, "it's pins");
@@ -2024,14 +2054,13 @@ test('ltms pin, a pin directory whose name holds a quote: the next command it pr
     assert.equal(r.code, 2);
     const next = /To check this pin: (ltms pin --check .*)$/m.exec(r.err)?.[1];
     assert.ok(next, r.err);
-    const sh = spawnSync('/bin/sh', ['-c', `ltms() { "$PIN_TEST_NODE" "$PIN_TEST_CLI" "$@"; }; ${next}`], { encoding: 'utf8', cwd: t.tmp,
-      env: { ...process.env, CLAUDE_CONFIG_DIR: t.config, PIN_TEST_NODE: process.execPath, PIN_TEST_CLI: CLI } });
-    assert.equal(sh.status, 0, `${next}: ${sh.stderr}`);
-    assert.equal(rowsOf(sh.stdout)[0].dir, to);
+    const ran = runPrinted(t, next);
+    assert.equal(ran.code, 0, `${next}: ${ran.err}`);
+    assert.equal(rowsOf(ran.out)[0].dir, to);
   } finally { t.clean(); }
 });
 
-test('ltms pin, a project directory under the root that is a symbolic link: a pin of it, by hand or by the hook, is refused, saying it is a link and where it leads, with the command that pins there; a whole-root pin counts it in symlinks (pin[16])', { skip: process.platform === 'win32' && 'symbolic links need privileges on win32' }, () => {
+test('ltms pin, a project directory under the root that is a symbolic link: a pin of it, by hand or by the hook, is refused, saying it is a link and where it leads, with the command that pins there; a whole-root pin counts it in symlinks (pin[16])', { skip: NO_LINKS }, () => {
   const t = tree();
   try {
     const away = join(t.tmp, 'other-disk', '-home-u-moved');
@@ -2051,7 +2080,7 @@ test('ltms pin, a project directory under the root that is a symbolic link: a pi
   } finally { t.clean(); }
 });
 
-test("README: the cron line runs as written under cron's short PATH, which lacks node's directory: its own PATH names it (pin[4])", { skip: process.platform === 'win32' && 'cron and /bin/sh' }, () => {
+test("README: the cron line runs as written under cron's short PATH, which lacks node's directory: its own PATH names it (pin[4])", { skip: WIN && 'there is no cron on Windows' }, () => {
   const readme = readFileSync(join(here, '..', 'README.md'), 'utf8');
   const cron = readme.split('\n').find((l) => /^\d+ [\d*]+ \* \* \* /.test(l));
   assert.ok(cron, 'no cron line');
@@ -2228,8 +2257,6 @@ test("README: pin's section sits after stats', its example lines have the comman
 // run red first on the build of final.patch (notes-F2/), unless it says it is a guard; a pin or a check that waits on a
 // FIFO runs in a child process ended by SIGKILL, so a red run fails instead of hanging the suite.
 
-const NO_LINKS = process.platform === 'win32' && 'symbolic links need privileges on win32';
-const NO_FIFOS = process.platform === 'win32' && 'no FIFOs on win32';
 /** Runs `body` (an ES module's code, with pinPaths, checkPin, fs and execFileSync in scope, after `patch`) in a child
  *  process, ended by SIGKILL after `ms`: its exit status, the signal that ended it, stdout, stderr and how long it ran. */
 function childModule(body, { patch = '', ms = 15000 } = {}) {
@@ -2471,9 +2498,9 @@ test('pin, waiting for a lock held by a running pin: SIGINT, SIGTERM and SIGHUP 
       const holder = { pid: process.pid, host: hostname(), started: '2026-11-08T10:00:00.000Z' };   // this test's process: alive
       plantLock(t, holder);
       const c = childModule(`
-        setTimeout(() => process.kill(process.pid, '${sig}'), 300);
+        setTimeout(() => ${giveItself(sig)}, 300);
         await pinPaths([${JSON.stringify(t.root)}], ${JSON.stringify(t.opts({ lockWaitMs: 20000 }))});`);
-      assert.equal(c.signal, sig, `${sig}: status ${c.status}, ${c.err}`);
+      endedItself(c, sig, c.err);
       assert.ok(c.ms < 10000, `${sig}: the wait went on for ${c.ms} ms after the signal`);
       assert.equal(readFileSync(lockOf(t), 'utf8'), JSON.stringify(holder), sig);
     } finally { t.clean(); }
@@ -2493,7 +2520,7 @@ test('pin: a --to that is a symbolic link to nothing, or a FIFO, is refused (to-
   }
 });
 
-test('pin: a pin directory open to its group only (0750) draws the notice, with its mode and the chmod command (final[4], adopted from to-open-to-group.test.mjs)', { skip: process.platform === 'win32' && 'modes do not apply on win32' }, async () => {
+test('pin: a pin directory open to its group only (0750) draws the notice, with its mode and the chmod command (final[4], adopted from to-open-to-group.test.mjs)', { skip: NO_MODES }, async () => {
   const t = tree();
   try {
     mkdirSync(t.to);
@@ -2545,7 +2572,7 @@ test('ltms pin --check: files longer than their copies only by an unfinished lin
 // whose sources are there, and says that ltms pin --check, run again, says what remains (REHASH, with the command's
 // helpers, beside ltms() above).
 
-test('ltms pin --check, a copy missing while its source was rewritten (its version lost from the pin): while the source is there, the closing line gives the --rehash command and says that a check run again says what remains; run, the command writes back what the source holds, and the check then gives the same line (S358 last fix [0])', { skip: process.platform === 'win32' && 'needs /bin/sh' }, () => {
+test('ltms pin --check, a copy missing while its source was rewritten (its version lost from the pin): while the source is there, the closing line gives the --rehash command and says that a check run again says what remains; run, the command writes back what the source holds, and the check then gives the same line (S358 last fix [0])', { skip: NO_SH }, () => {
   const t = tree();
   try {
     assert.equal(ltms(t, ['pin', t.root, '--to', t.to]).code, 0);
@@ -2554,7 +2581,7 @@ test('ltms pin --check, a copy missing while its source was rewritten (its versi
     writeFileSync(t.src(b), L5);
     assert.equal(ltms(t, ['pin', t.root, '--to', t.to]).code, 0);
     const log = join(t.to, 'PINS.log'), line = logLines(t.to).findIndex((l) => l.rel === b) + 1;
-    const closing = `ltms pin: '${t.to}' does not hold what '${log}' records: 1 mismatch, 0 chain breaks and 0 lines that are not log lines, each on stdout with its line in PINS.log. To read the first: sed -n '${line}p' '${log}'. ${REHASH} ltms pin '${t.src(P)}' --to '${t.to}' --root '${t.root}' --rehash\n`;
+    const closing = `ltms pin: '${t.to}' does not hold what '${log}' records: 1 mismatch, 0 chain breaks and 0 lines that are not log lines, each on stdout with its line in PINS.log. To read the first: ${lineOf(log, line)}. ${REHASH} ltms pin '${t.src(P)}' --to '${t.to}' --root '${t.root}' --rehash\n`;
     let r = ltms(t, ['pin', '--check', t.to]);
     assert.deepEqual([r.code, r.err], [1, closing]);
     const fix = runPrinted(t, rehashOf(r.err));
@@ -2565,7 +2592,7 @@ test('ltms pin --check, a copy missing while its source was rewritten (its versi
   } finally { t.clean(); }
 });
 
-test('ltms pin --check: an older version longer than its copy\'s newest (a file cut back while its copy was missing) is not in its source, so the --rehash command writes back only what the source holds; once the source has grown back past it, the same command writes it back, and the check exits 0 (S358 last fix [0])', { skip: process.platform === 'win32' && 'needs /bin/sh' }, () => {
+test('ltms pin --check: an older version longer than its copy\'s newest (a file cut back while its copy was missing) is not in its source, so the --rehash command writes back only what the source holds; once the source has grown back past it, the same command writes it back, and the check exits 0 (S358 last fix [0])', { skip: NO_SH }, () => {
   const t = tree();
   try {
     assert.equal(ltms(t, ['pin', t.root, '--to', t.to]).code, 0);
@@ -2669,7 +2696,7 @@ test('ltms pin --check, a PINS.log whose first line is not its root line: the cl
     const r = ltms(t, ['pin', '--check', t.to, '--root', t.root]);
     assert.equal(r.code, 1);
     const closing = r.err.split('\n').find((l) => l.startsWith(`ltms pin: '${t.to}' does not hold`));
-    assert.equal(closing, `ltms pin: '${t.to}' does not hold what '${log}' records: 1 mismatch, 1 chain break and 1 line that is not a log line, each on stdout with its line in PINS.log. To read the first: sed -n '${RELS.indexOf(rel) + 2}p' '${log}'`);
+    assert.equal(closing, `ltms pin: '${t.to}' does not hold what '${log}' records: 1 mismatch, 1 chain break and 1 line that is not a log line, each on stdout with its line in PINS.log. To read the first: ${lineOf(log, RELS.indexOf(rel) + 2)}`);
   } finally { t.clean(); }
 });
 
@@ -2681,7 +2708,7 @@ test('ltms pin --check, a PINS.log whose first line is not its root line: the cl
 // another name is refused. Each test was run red first on the build of final2.patch (notes-F3/), except the adopted
 // ones, which are green there and red on their mutants, and the two that say in their titles that they are guards.
 
-test('ltms pin --check after a pin killed between the rename of a copy and its line (the file grown, or rewritten): the closing line gives the --rehash command; run as printed, it exits 0, and the check then exits 0 with nothing to say (S358 last fix [0], the checker\'s crash-then-check)', { skip: process.platform === 'win32' && 'needs /bin/sh' }, () => {
+test('ltms pin --check after a pin killed between the rename of a copy and its line (the file grown, or rewritten): the closing line gives the --rehash command; run as printed, it exits 0, and the check then exits 0 with nothing to say (S358 last fix [0], the checker\'s crash-then-check)', { skip: NO_SH }, () => {
   for (const [name, change] of [['grown', (p) => appendFileSync(p, L4)], ['rewritten', (p) => writeFileSync(p, L4)]]) {
     const t = tree();
     try {
@@ -2689,11 +2716,11 @@ test('ltms pin --check after a pin killed between the rename of a copy and its l
       const rel = `${Q}/${SB}.jsonl`, log = join(t.to, 'PINS.log');
       const line = logLines(t.to).findIndex((l) => l.rel === rel) + 1;
       change(t.src(rel));
-      assert.equal(childPin(t, [t.root], 'renamed', rel, KILL).signal, 'SIGKILL', name);
+      killed(childPin(t, [t.root], 'renamed', rel, KILL), name);
       const k = ltms(t, ['pin', '--check', t.to]);
       assert.equal(k.code, 1, name);
       const closing = k.err.split('\n').find((l) => l.startsWith(`ltms pin: '${t.to}' does not hold`));
-      assert.equal(closing, `ltms pin: '${t.to}' does not hold what '${log}' records: 1 mismatch, 0 chain breaks and 0 lines that are not log lines, each on stdout with its line in PINS.log. To read the first: sed -n '${line}p' '${log}'. ${REHASH} ltms pin '${t.src(Q)}' --to '${t.to}' --root '${t.root}' --rehash`, name);
+      assert.equal(closing, `ltms pin: '${t.to}' does not hold what '${log}' records: 1 mismatch, 0 chain breaks and 0 lines that are not log lines, each on stdout with its line in PINS.log. To read the first: ${lineOf(log, line)}. ${REHASH} ltms pin '${t.src(Q)}' --to '${t.to}' --root '${t.root}' --rehash`, name);
       const fix = runPrinted(t, rehashOf(k.err));
       assert.equal(fix.code, 0, `${name}: ${fix.err}`);
       const again = ltms(t, ['pin', '--check', t.to]);
@@ -2727,7 +2754,7 @@ test('ltms pin --check: the --rehash command names only the projects of current 
     rmSync(t.src(meta));
     mkdirSync(t.src(meta));
     const closingOf = (r) => r.err.split('\n').find((l) => l.startsWith(`ltms pin: '${t.to}' does not hold`));
-    const none = new RegExp(`: 4 mismatches, 0 chain breaks and 0 lines that are not log lines, each on stdout with its line in PINS\\.log\\. To read the first: sed -n '\\d+p' '${escapeRe(log)}'$`);
+    const none = new RegExp(`: 4 mismatches, 0 chain breaks and 0 lines that are not log lines, each on stdout with its line in PINS\\.log\\. To read the first: ${escapeRe(lineOf(log, 987654)).replaceAll('987654', '\\d+')}$`);
     let r = ltms(t, ['pin', '--check', t.to]);
     assert.equal(r.code, 1);
     assert.match(closingOf(r), none);
@@ -2763,14 +2790,14 @@ test('ltms pin --check, a project directory under the root that is a symbolic li
   } finally { t.clean(); }
 });
 
-test('ltms pin --check, damage in two projects: the --rehash command names both, each a word of its own; run as printed, it writes both back, and the check then exits 0 (S358 last fix [7], adopted from the checker\'s V18)', { skip: process.platform === 'win32' && 'needs /bin/sh' }, () => {
+test('ltms pin --check, damage in two projects: the --rehash command names both, each a word of its own; run as printed, it writes both back, and the check then exits 0 (S358 last fix [7], adopted from the checker\'s V18)', { skip: NO_SH }, () => {
   const t = tree();
   try {
     assert.equal(ltms(t, ['pin', t.root, '--to', t.to]).code, 0);
     for (const rel of [`${P}/${SA}.jsonl`, `${Q}/${SB}.jsonl`]) { const b = readFileSync(t.pin(rel)); b[0] ^= 1; writeFileSync(t.pin(rel), b); }
     const command = rehashOf(ltms(t, ['pin', '--check', t.to]).err);
     assert.equal(command, `ltms pin '${t.src(P)}' '${t.src(Q)}' --to '${t.to}' --root '${t.root}' --rehash`);
-    const words = spawnSync('/bin/sh', ['-c', `printf '%s\\n' ${command.slice('ltms pin '.length)}`], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
+    const words = wordsOf(command.slice('ltms pin '.length));
     assert.deepEqual(words, [t.src(P), t.src(Q), '--to', t.to, '--root', t.root, '--rehash']);
     assert.equal(runPrinted(t, command).code, 0);
     assert.equal(ltms(t, ['pin', '--check', t.to]).code, 0);
@@ -2804,7 +2831,7 @@ test('check: a .jsonl larger than its copy only by an unfinished line, whose cop
     const rel = `${Q}/${SB}.jsonl`;
     appendFileSync(t.src(rel), '{"type":"user","text":"an invented line not yet fin');
     assert.deepEqual([(await checkPin(t.to)).staleness.unfinished], [1]);   // readable: unfinished
-    chmodSync(t.pin(rel), 0o000);
+    closeToReading(t.pin(rel));
     const k = await checkPin(t.to);
     assert.deepEqual([k.staleness.longer, k.staleness.unfinished, k.mismatches.map((m) => [m.rel, m.got])], [1, 0, [[rel, null]]]);
   } finally { t.clean(); }
@@ -2860,7 +2887,7 @@ test('pin, a PINS.log with another name (a hard link, here outside --to): refuse
     const r = await pinPaths([t.root], t.opts());
     assert.deepEqual([r.k, r.reason, r.message], ['refused', 'log-unreadable', `'${log}' has 2 names (hard links to one file): pin does not append to a log that has another name, since whoever can read that name, which can lie outside the pin directory, could read every line appended later.`]);
     const c = ltms(t, ['pin', t.root, '--to', t.to]);
-    assert.deepEqual([c.code, c.out, c.err], [2, '', `ltms pin: ${r.message} Find its other names: find / -samefile '${log}' 2>/dev/null; to start a pin elsewhere, give another --to.\n`]);
+    assert.deepEqual([c.code, c.out, c.err], [2, '', `ltms pin: ${r.message} Find its other names: ${otherNamesOf(log)}; to start a pin elsewhere, give another --to.\n`]);
     assert.deepEqual(readFileSync(other), before);
     assert.equal(readFileSync(t.pin(rel), 'utf8'), PINNED[rel]);
     checkClean(await checkPin(t.to));
@@ -2951,7 +2978,7 @@ test('check: a source .jsonl with no copy that cannot be read counts as missing,
     await pinPaths([t.root], t.opts());
     const p = t.put(`${Q}/77777777-7777-4777-8777-777777777777.jsonl`, '{"type":"user","text":"an invented line not yet fin');
     assert.deepEqual([(await checkPin(t.to)).staleness.missing], [0]);   // readable, with no new line: a pin does not copy it
-    chmodSync(p, 0o000);
+    closeToReading(p);
     assert.deepEqual([(await checkPin(t.to)).staleness.missing], [1]);
   } finally { t.clean(); }
 });
@@ -3038,7 +3065,7 @@ const versionOf = (s) => ({ bytes: len(s), sha256: sha(s) });
 /** The rels of the kept copies in a pin (named by a sha12), not Claude Code's own set-aside copies. */
 const keptIn = (to) => filesUnder(to).filter((f) => /\.superseded-[0-9a-f]{12}(?:\.jsonl)?$/.test(f));
 
-test('ltms pin --check after a copy was cut inside its last line and changed at a byte, its source unchanged (and the same after its source has grown, and for a tool result, copied whole): the --rehash command, run as printed, writes each back from its source, and the check then exits 0 with nothing to say (S358 closure fix [0], the checker\'s FP-resized)', { skip: process.platform === 'win32' && 'needs /bin/sh' }, () => {
+test('ltms pin --check after a copy was cut inside its last line and changed at a byte, its source unchanged (and the same after its source has grown, and for a tool result, copied whole): the --rehash command, run as printed, writes each back from its source, and the check then exits 0 with nothing to say (S358 closure fix [0], the checker\'s FP-resized)', { skip: NO_SH }, () => {
   for (const [name, project, rel, after] of [['source unchanged', Q, `${Q}/${SB}.jsonl`, ''], ['source grown since', Q, `${Q}/${SB}.jsonl`, L4],
     ['a tool result', P, `${P}/${SA}/tool-results/b000000001.txt`, '']]) {
     const t = tree();
@@ -3092,7 +3119,7 @@ test('pin --rehash after a pin killed between the rename of a grown copy and its
     await pinPaths([t.root], t.opts());
     const rel = `${Q}/${SB}.jsonl`, good = PINNED[rel];
     appendFileSync(t.src(rel), L4);
-    assert.equal(childPin(t, [t.root], 'renamed', rel, KILL).signal, 'SIGKILL');
+    killed(childPin(t, [t.root], 'renamed', rel, KILL));
     assert.equal(readFileSync(t.pin(rel), 'utf8'), good + L4);   // renamed, with no line
     writeFileSync(t.src(rel), good);                              // cut back to the version its last line records
     const r = await pinPaths([t.root], t.opts({ rehash: true }));
@@ -3106,7 +3133,7 @@ test('pin --rehash after a pin killed between the rename of a grown copy and its
   } finally { t.clean(); }
 });
 
-test('pin without --rehash, a copy cut inside its last line and changed at a byte, its source unchanged: recovery records the copy\'s bytes, and the pin keeps them as the old copy of a rewrite; --check then reads the first version from that kept copy, at every check, with no command, and --rehash does not clear it, as README Limits says (S358 closure fix [0]; a guard: final3 did the same)', { skip: process.platform === 'win32' && 'needs /bin/sh' }, () => {
+test('pin without --rehash, a copy cut inside its last line and changed at a byte, its source unchanged: recovery records the copy\'s bytes, and the pin keeps them as the old copy of a rewrite; --check then reads the first version from that kept copy, at every check, with no command, and --rehash does not clear it, as README Limits says (S358 closure fix [0]; a guard: final3 did the same)', () => {
   const t = tree();
   try {
     assert.equal(ltms(t, ['pin', t.root, '--to', t.to]).code, 0);
@@ -3134,7 +3161,7 @@ test('ltms pin --check, a changed copy whose source is a regular file no longer 
     rmSync(t.src(`${P}/sess-named.jsonl`));   // sess-named/ is now a directory beside no transcript: no pin copies its files
     const log = join(t.to, 'PINS.log'), line = logLines(t.to).findIndex((l) => l.rel === named) + 1;
     let r = ltms(t, ['pin', '--check', t.to]);
-    assert.deepEqual([r.code, r.err], [1, `ltms pin: '${t.to}' does not hold what '${log}' records: 1 mismatch, 0 chain breaks and 0 lines that are not log lines, each on stdout with its line in PINS.log. To read the first: sed -n '${line}p' '${log}'\n`]);
+    assert.deepEqual([r.code, r.err], [1, `ltms pin: '${t.to}' does not hold what '${log}' records: 1 mismatch, 0 chain breaks and 0 lines that are not log lines, each on stdout with its line in PINS.log. To read the first: ${lineOf(log, line)}\n`]);
     flip0(uuid);
     r = ltms(t, ['pin', '--check', t.to]);
     assert.equal(rehashOf(r.err), `ltms pin '${t.src(P)}' --to '${t.to}' --root '${t.root}' --rehash`);
@@ -3150,8 +3177,8 @@ test('ltms pin --check, a PINS.log with another name (a hard link): a notice say
     const rel = `${Q}/${SB}.jsonl`, line = logLines(t.to).findIndex((l) => l.rel === rel) + 1;
     const b = readFileSync(t.pin(rel)); b[3] ^= 1; writeFileSync(t.pin(rel), b);   // a mismatch
     t.put(`${Q}/77777777-7777-4777-8777-777777777777.jsonl`, L1);                  // and a source missing from the pin
-    const notice = `ltms pin: '${log}' has 2 names (hard links to one file): a pin refuses a log that has another name, so every pin into '${t.to}' is refused until only one name is left. Find its other names: find / -samefile '${log}' 2>/dev/null`;
-    const closing = `ltms pin: '${t.to}' does not hold what '${log}' records: 1 mismatch, 0 chain breaks and 0 lines that are not log lines, each on stdout with its line in PINS.log. To read the first: sed -n '${line}p' '${log}'`;
+    const notice = `ltms pin: '${log}' has 2 names (hard links to one file): a pin refuses a log that has another name, so every pin into '${t.to}' is refused until only one name is left. Find its other names: ${otherNamesOf(log)}`;
+    const closing = `ltms pin: '${t.to}' does not hold what '${log}' records: 1 mismatch, 0 chain breaks and 0 lines that are not log lines, each on stdout with its line in PINS.log. To read the first: ${lineOf(log, line)}`;
     const stale = (last) => `ltms pin: 1 file under the root '${escapeRe(t.root)}' is missing from the pin, and 0 are longer than their copies \\(PINS\\.log's last line: ${escapeRe(last)}, \\d+ min ago\\)`;
     let r = ltms(t, ['pin', '--check', t.to]);
     assert.equal(r.code, 1);
@@ -3171,14 +3198,16 @@ test('ltms pin --check and ltms pin, a PINS.log that is a regular file they cann
   try {
     assert.equal(ltms(t, ['pin', t.root, '--to', t.to]).code, 0);
     const log = join(t.to, 'PINS.log');
-    chmodSync(log, 0o000);
+    closeToReading(log);
     const k = ltms(t, ['pin', '--check', t.to]);
-    assert.deepEqual([k.code, k.out, k.err], [2, '', `ltms pin: '${t.to}' has a PINS.log that cannot be read (EACCES), so it is not a pin this check can read. See its mode and owner: ls -l '${log}'\n`]);
-    const pinned = `ltms pin: '${log}' cannot be read (EACCES). See its mode and owner: ls -l '${log}'; to start a pin elsewhere, give another --to.\n`;
+    assert.deepEqual([k.code, k.out, k.err], [2, '', `ltms pin: '${t.to}' has a PINS.log that cannot be read (${NOT_ALLOWED}), so it is not a pin this check can read. ${accessTo(log)}\n`]);
+    const pinned = `ltms pin: '${log}' cannot be read (${NOT_ALLOWED}). ${accessTo(log)}; to start a pin elsewhere, give another --to.\n`;
     const p = ltms(t, ['pin', t.root, '--to', t.to]);
     assert.deepEqual([p.code, p.out, p.err], [2, '', pinned]);
-    const ls = spawnSync('/bin/sh', ['-c', `ls -l '${log}'`], { encoding: 'utf8' });   // the command given, as printed
-    assert.deepEqual([ls.status, ls.stdout.slice(0, 10)], [0, '----------']);
+    if (!NO_SH) {
+      const shown = sh(permissionsOf(log));   // the command given, as printed: it shows why the read fails
+      assert.deepEqual([shown.status, WIN ? /\(DENY\)/.test(shown.stdout) : shown.stdout.slice(0, 10)], [0, WIN ? true : '----------'], shown.stdout);
+    }
     linkSync(log, join(t.tmp, 'other-name.log'));   // the read fails before the names are counted: the message and the command say so
     assert.equal(ltms(t, ['pin', t.root, '--to', t.to]).err, pinned);
   } finally { t.clean(); }
@@ -3229,7 +3258,7 @@ test('ltms pin --check, a changed copy whose source\'s place now holds a FIFO: n
   } finally { t.clean(); }
 });
 
-test('ltms pin --check, a changed copy of one of Claude Code\'s own set-aside copies (<name>.jsonl.superseded-<n>, a current copy, not a kept one): the --rehash command names its project; run as printed, it writes the copy back, and the check then exits 0 (S358 closure fix [4], C06 adopted from the checker\'s f3-survivors)', { skip: process.platform === 'win32' && 'needs /bin/sh' }, () => {
+test('ltms pin --check, a changed copy of one of Claude Code\'s own set-aside copies (<name>.jsonl.superseded-<n>, a current copy, not a kept one): the --rehash command names its project; run as printed, it writes the copy back, and the check then exits 0 (S358 closure fix [4], C06 adopted from the checker\'s f3-survivors)', { skip: NO_SH }, () => {
   const t = tree();
   try {
     assert.equal(ltms(t, ['pin', t.root, '--to', t.to]).code, 0);
@@ -3318,7 +3347,7 @@ test('pin --rehash after a pin killed between the rename of a rewritten copy and
     await pinPaths([t.root], t.opts());
     const rel = `${Q}/${SB}.jsonl`, old = PINNED[rel];
     writeFileSync(t.src(rel), L4);   // rewritten
-    assert.equal(childPin(t, [t.root], 'renamed', rel, KILL).signal, 'SIGKILL');
+    killed(childPin(t, [t.root], 'renamed', rel, KILL));
     const keptOld = `${Q}/${SB}.superseded-${sha12(old)}.jsonl`, keptNew = `${Q}/${SB}.superseded-${sha12(L4)}.jsonl`;
     assert.deepEqual([readFileSync(t.pin(rel), 'utf8'), readFileSync(t.pin(keptOld), 'utf8')], [L4, old]);   // renamed, with no line
     writeFileSync(t.src(rel), old);   // back to the version its last line records
@@ -3352,7 +3381,7 @@ test('pin --rehash, a copy whose last line records a version that ends in an unf
   } finally { t.clean(); }
 });
 
-test('ltms pin --check after a file copied whole with no new line at its end was cut and changed at a byte, its source unchanged: the --rehash command, run as printed, writes it back, and the check then exits 0 (S358 closure fix [0], the mutation gap P05)', { skip: process.platform === 'win32' && 'needs /bin/sh' }, () => {
+test('ltms pin --check after a file copied whole with no new line at its end was cut and changed at a byte, its source unchanged: the --rehash command, run as printed, writes it back, and the check then exits 0 (S358 closure fix [0], the mutation gap P05)', { skip: NO_SH }, () => {
   const t = tree();
   try {
     assert.equal(ltms(t, ['pin', t.root, '--to', t.to]).code, 0);
@@ -3378,13 +3407,13 @@ test('pin --rehash, a copy cut and changed at a byte while its source cannot be 
     const rel = `${Q}/${SB}.jsonl`, good = PINNED[rel];
     const bad = damage(t.pin(rel), 5);
     const log = logText(t.to);
-    chmodSync(t.src(rel), 0o000);
+    closeToReading(t.src(rel));
     const r = await pinPaths([t.root], t.opts({ rehash: true }));
     assert.deepEqual(r.lines, []);
-    assert.deepEqual(r.failures, [{ path: t.src(rel), rel, op: 'read', code: 'EACCES' }]);
+    assert.deepEqual(r.failures, [{ path: t.src(rel), rel, op: 'read', code: NOT_ALLOWED }]);
     assert.deepEqual([r.coverage.files, r.coverage.failures, r.notices], [counts({ seen: RELS.length, unchanged: RELS.length - 1, failed: 1 }), 1, []]);
     assert.deepEqual([logText(t.to), readFileSync(t.pin(rel))], [log, bad]);
-    chmodSync(t.src(rel), 0o600);
+    reopen(t.src(rel), 0o600);
     const again = await pinPaths([t.root], t.opts({ rehash: true }));
     assert.deepEqual(again.lines.map((l) => [l.how, l.rel, l.bytes, l.sha256, l.prev, l.kept]), [['recovered', rel, len(good), sha(good), versionOf(good), undefined]]);
     assert.deepEqual([readFileSync(t.pin(rel), 'utf8'), keptIn(t.to)], [good, []]);
@@ -3397,29 +3426,28 @@ test('pin --rehash, a copy cut and changed at a byte while its source cannot be 
 // test was run first against 0.1.0's build and seen red for the reason its title gives, except the guards, which say
 // so in their titles. Expected values come from how each tree is built, as above.
 
-/** A path as one word of a shell command, as ltms writes one: in single quotes, each single quote in it written '\''. */
-const shQuoted = (s) => `'${s.replace(/'/g, "'\\''")}'`;
-/** The words /bin/sh makes of a command line's text, each printed on its own line by printf. */
-const wordsOf = (text) => spawnSync('/bin/sh', ['-c', `printf '%s\\n' ${text}`], { encoding: 'utf8' }).stdout.split('\n').slice(0, -1);
-/** A command line ltms printed, run as printed by /bin/sh, its program a shell function that prints the words given it. */
-const wordsRun = (program, line) => spawnSync('/bin/sh', ['-c', `${program}() { printf '%s\\n' "$@"; }; ${line}`], { encoding: 'utf8' }).stdout.split('\n').slice(0, -1);
+/** The words sh makes of a command line's text, each printed on its own line by printf. */
+const wordsOf = (text) => sh(`printf '%s\\n' ${text}`).stdout.split('\n').slice(0, -1);
+/** A command line ltms printed, run as printed by sh, its program a shell function that prints the words given it. */
+const wordsRun = (program, line) => sh(`${program}() { printf '%s\\n' "$@"; }; ${line}`).stdout.split('\n').slice(0, -1);
 
-test('ltms pin --check, a copy cut and changed at a byte while its source cannot be read: the --rehash command it gives fails on that file (exit 1, a failure line naming the file and EACCES) and records nothing, each time it is run; once the source can be read, the same command writes the copy back, keeps nothing, and the check then exits 0 with nothing to say (0.1.1, E1; the closure check\'s V4-FP-resized-source-unreadable and its then-readable step)', { skip: (NEEDS_PERMISSIONS || process.platform === 'win32') && 'needs file permissions and /bin/sh' }, () => {
+test('ltms pin --check, a copy cut and changed at a byte while its source cannot be read: the --rehash command it gives fails on that file (exit 1, a failure line naming the file and EACCES) and records nothing, each time it is run; once the source can be read, the same command writes the copy back, keeps nothing, and the check then exits 0 with nothing to say (0.1.1, E1; the closure check\'s V4-FP-resized-source-unreadable and its then-readable step)', { skip: NEEDS_PERMISSIONS || NO_SH }, () => {
   const t = tree();
   try {
     assert.equal(ltms(t, ['pin', t.root, '--to', t.to]).code, 0);
     const rel = `${Q}/${SB}.jsonl`, good = PINNED[rel];
     const bad = damage(t.pin(rel), 5);
     const log = logText(t.to);
-    chmodSync(t.src(rel), 0o000);
+    closeToReading(t.src(rel));
     const command = `ltms pin '${t.src(Q)}' --to '${t.to}' --root '${t.root}' --rehash`;
+    const args = ['pin', t.src(Q), '--to', t.to, '--root', t.root, '--rehash'];
     for (let i = 0; i < 2; i++) {
       assert.equal(rehashOf(ltms(t, ['pin', '--check', t.to]).err), command);
-      const fix = runPrinted(t, command);
-      assert.deepEqual([fix.code, rowsOf(fix.out).filter((o) => o.k === 'failure')], [1, [{ k: 'failure', path: t.src(rel), rel, op: 'read', code: 'EACCES' }]], fix.err);
+      const fix = runOnClosed(t, command, args);
+      assert.deepEqual([fix.code, rowsOf(fix.out).filter((o) => o.k === 'failure')], [1, [{ k: 'failure', path: t.src(rel), rel, op: 'read', code: NOT_ALLOWED }]], fix.err);
       assert.deepEqual([logText(t.to), readFileSync(t.pin(rel))], [log, bad]);
     }
-    chmodSync(t.src(rel), 0o600);
+    reopen(t.src(rel), 0o600);
     assert.equal(rehashOf(ltms(t, ['pin', '--check', t.to]).err), command);
     assert.equal(runPrinted(t, command).code, 0);
     assert.deepEqual([readFileSync(t.pin(rel), 'utf8'), keptIn(t.to)], [good, []]);
@@ -3434,22 +3462,23 @@ test('pin --rehash after a pin killed between the rename of a grown copy and its
     await pinPaths([t.root], t.opts());
     const rel = `${Q}/${SB}.jsonl`, good = PINNED[rel];
     appendFileSync(t.src(rel), L4);
-    assert.equal(childPin(t, [t.root], 'renamed', rel, KILL).signal, 'SIGKILL');
-    chmodSync(t.src(rel), 0o000);
+    killed(childPin(t, [t.root], 'renamed', rel, KILL));
+    closeToReading(t.src(rel));
     const r = await pinPaths([t.src(Q)], t.opts({ rehash: true }));
-    assert.deepEqual([r.lines.filter((l) => l.rel !== undefined), r.failures], [[], [{ path: t.src(rel), rel, op: 'read', code: 'EACCES' }]]);
+    assert.deepEqual([r.lines.filter((l) => l.rel !== undefined), r.failures], [[], [{ path: t.src(rel), rel, op: 'read', code: NOT_ALLOWED }]]);
     assert.equal(readFileSync(t.pin(rel), 'utf8'), good + L4);
-    chmodSync(t.src(rel), 0o600);
+    reopen(t.src(rel), 0o600);
     const again = await pinPaths([t.src(Q)], t.opts({ rehash: true }));
     assert.deepEqual(again.lines.filter((l) => l.rel !== undefined).map((l) => [l.how, l.rel, l.bytes, l.sha256, l.prev]), [['recovered', rel, len(good + L4), sha(good + L4), versionOf(good)]]);
     checkClean(await checkPin(t.to));
   } finally { t.clean(); }
 });
 
-test('ltms pin --check, a changed copy of a file pinned by its own path where the walk of its project directory does not go (under a .git directory, or under memory/ directly under a project directory): the --rehash command names that file by its own path, quoted as the CLI quotes, beside the project of a changed copy the walk reaches; run as printed, it writes each back, and the check then exits 0 (0.1.1, E2; the closure check\'s item1 cases d and e)', { skip: process.platform === 'win32' && 'needs /bin/sh' }, () => {
+test('ltms pin --check, a changed copy of a file pinned by its own path where the walk of its project directory does not go (under a .git directory, or under memory/ directly under a project directory): the --rehash command names that file by its own path, quoted as the CLI quotes, beside the project of a changed copy the walk reaches; run as printed, it writes each back, and the check then exits 0 (0.1.1, E2; the closure check\'s item1 cases d and e)', { skip: NO_SH }, () => {
   const t = tree();
   try {
-    const git = `${P}/${SA}/tool-results/.git/it's a "result".txt`, mem = `${P}/memory/subagents/agent-a0000000000000002.jsonl`, reached = `${P}/${SA}.jsonl`;
+    const git = `${P}/${SA}/tool-results/.git/${WIN ? "it's a result" : 'it\'s a "result"'}.txt`,   // no name on Windows holds a double quote
+      mem = `${P}/memory/subagents/agent-a0000000000000002.jsonl`, reached = `${P}/${SA}.jsonl`;
     const reachedToo = `${P}/${SA}/subagents/agent-a0000000000000001.jsonl`;   // a second in that project: it is named once
     const held = { [git]: 'an invented result under .git\n', [mem]: L2, [reached]: PINNED[reached], [reachedToo]: PINNED[reachedToo] };
     t.put(git, held[git]);
@@ -3524,8 +3553,8 @@ test('pin, a file pinned by its own path under a source\'s .git directory: the p
   } finally { t.clean(); }
 });
 
-test('ltms pin --check, a PINS.log with another name: nothing is said of what a next pin would do (an unlogged file, a temp file, a lock left by a pin that stopped, a line cut short); the notice says once that every pin into the directory is refused, with a find command that /bin/sh reads back as the pin\'s PINS.log, for a pin directory whose name holds a space, a quote or a double quote, and that finds the other name; with one name again, each line says what the next pin does (0.1.1, E3; the closure check\'s item2 "quoted")', { skip: process.platform === 'win32' && 'needs /bin/sh' }, () => {
-  for (const name of ['my pins', "it's pins", 'say "pins"']) {
+test('ltms pin --check, a PINS.log with another name: nothing is said of what a next pin would do (an unlogged file, a temp file, a lock left by a pin that stopped, a line cut short); the notice says once that every pin into the directory is refused, with a find command that /bin/sh reads back as the pin\'s PINS.log, for a pin directory whose name holds a space, a quote or a double quote, and that finds the other name; with one name again, each line says what the next pin does (0.1.1, E3; the closure check\'s item2 "quoted")', { skip: NO_SH }, () => {
+  for (const name of ['my pins', "it's pins", ...(WIN ? [] : ['say "pins"'])]) {   // no name on Windows holds a double quote
     const t = tree();
     try {
       const to = join(t.tmp, name), log = join(to, 'PINS.log'), lock = join(to, '.ltms-pin.lock'), other = join(t.tmp, 'other-name.log');
@@ -3537,8 +3566,8 @@ test('ltms pin --check, a PINS.log with another name: nothing is said of what a 
       appendFileSync(log, '{"t":"2026-11-0');                                           // a line cut short
       linkSync(log, other);
       const n = RELS.length + 2;   // the root line and a line per file come before it
-      const closing = `ltms pin: ${shQuoted(to)} does not hold what ${shQuoted(log)} records: 0 mismatches, 0 chain breaks and 1 line that is not a log line, each on stdout with its line in PINS.log. To read the first: sed -n '${n}p' ${shQuoted(log)}`;
-      const notice = `ltms pin: '${log}' has 2 names (hard links to one file): a pin refuses a log that has another name, so every pin into '${to}' is refused until only one name is left. Find its other names: find / -samefile ${shQuoted(log)} 2>/dev/null`;
+      const closing = `ltms pin: ${shQuoted(to)} does not hold what ${shQuoted(log)} records: 0 mismatches, 0 chain breaks and 1 line that is not a log line, each on stdout with its line in PINS.log. To read the first: ${lineOf(log, n)}`;
+      const notice = `ltms pin: '${log}' has 2 names (hard links to one file): a pin refuses a log that has another name, so every pin into '${to}' is refused until only one name is left. Find its other names: ${otherNamesOf(log)}`;
       const r = ltms(t, ['pin', '--check', to]);
       assert.equal(r.code, 1, name);
       assert.deepEqual(r.err.split('\n'), [
@@ -3553,9 +3582,16 @@ test('ltms pin --check, a PINS.log with another name: nothing is said of what a 
       // the find command, run as printed: /bin/sh hands find the pin's PINS.log; and the same predicate, searching this
       // test's directory rather than the whole file system (/, which would take minutes), finds both names
       const find = notice.slice(notice.indexOf('Find its other names: ') + 'Find its other names: '.length);
-      assert.deepEqual(wordsRun('find', find), ['/', '-samefile', log], name);
-      const found = spawnSync('/bin/sh', ['-c', find.replace(/^find \/ /, `find ${shQuoted(t.tmp)} `)], { encoding: 'utf8' });
-      assert.deepEqual(found.stdout.split('\n').slice(0, -1).sort(), [log, other].sort(), name);
+      if (WIN) {
+        // on Windows fsutil, which asks the disk, and names each from the drive's root
+        assert.deepEqual(wordsRun('fsutil', find), ['hardlink', 'list', log], name);
+        const found = sh(find);
+        assert.deepEqual(found.stdout.split(/\r?\n/).filter(Boolean).sort(), [log, other].map((p) => p.slice(2)).sort(), `${name}: ${found.stderr}`);
+      } else {
+        assert.deepEqual(wordsRun('find', find), ['/', '-samefile', log], name);
+        const found = sh(find.replace(/^find \/ /, `find ${shQuoted(t.tmp)} `));
+        assert.deepEqual(found.stdout.split('\n').slice(0, -1).sort(), [log, other].sort(), name);
+      }
       rmSync(other);
       const one = ltms(t, ['pin', '--check', to]);
       assert.deepEqual(one.err.split('\n'), [
@@ -3570,7 +3606,7 @@ test('ltms pin --check, a PINS.log with another name: nothing is said of what a 
   }
 });
 
-test('check, a PINS.log with another name and a lock that is not a regular file: the lock\'s notice says what it is, not that a pin fails at it, since every pin is refused before it reaches the lock; its ls -l command, like the find command, quotes the path as the CLI quotes one; with one name, the notice says that a pin fails at it (0.1.1, E3)', { skip: (NO_LINKS || process.platform === 'win32') && 'needs symbolic links and /bin/sh' }, async () => {
+test('check, a PINS.log with another name and a lock that is not a regular file: the lock\'s notice says what it is, not that a pin fails at it, since every pin is refused before it reaches the lock; its ls -l command, like the find command, quotes the path as the CLI quotes one; with one name, the notice says that a pin fails at it (0.1.1, E3)', { skip: NO_LINKS || NO_SH }, async () => {
   const t = tree();
   try {
     const to = join(t.tmp, "it's pins"), log = join(to, 'PINS.log'), lock = join(to, '.ltms-pin.lock'), other = join(t.tmp, 'other-name.log');
@@ -3580,7 +3616,7 @@ test('check, a PINS.log with another name and a lock that is not a regular file:
     let k = await checkPin(to);
     checkClean(k);
     assert.deepEqual([k.logNames, k.notices], [2, [
-      `'${log}' has 2 names (hard links to one file): a pin refuses a log that has another name, so every pin into '${to}' is refused until only one name is left. Find its other names: find / -samefile ${shQuoted(log)} 2>/dev/null`,
+      `'${log}' has 2 names (hard links to one file): a pin refuses a log that has another name, so every pin into '${to}' is refused until only one name is left. Find its other names: ${otherNamesOf(log)}`,
       `'${lock}' is a symbolic link, so it is not read as a pin's lock. See what it is: ls -l ${shQuoted(lock)}`,
     ]]);
     assert.deepEqual(wordsRun('ls', k.notices[1].slice(k.notices[1].indexOf('ls -l '))), ['-l', lock]);
@@ -3614,7 +3650,7 @@ test('pin --rehash, a .jsonl copy holding its version followed by bytes with no 
       if (cutBack !== null) {
         const off = statSync(t.pin(cutBack), { bigint: true }).mtimeNs - pinnedNs;
         assert.ok(off > -1000n && off < 1000n, `${name}: the cut-back copy's mtime is ${off} ns from its source's when that version was pinned`);
-        assert.equal(modeOf(t.pin(cutBack)), 0o600, `${name}: the cut-back copy's mode, under umask 022`);
+        assert.equal(modeOf(t.pin(cutBack)), asShown(0o600), `${name}: the cut-back copy's mode, under umask 022`);
       }
       checkClean(await checkPin(t.to));
     } finally { t.clean(); }
@@ -3628,7 +3664,7 @@ test('pin --rehash, that copy (its version, then bytes with no new line) whose s
     const rel = `${Q}/${SB}.jsonl`, good = PINNED[rel], keptGood = `${Q}/${SB}.superseded-${sha12(good)}.jsonl`;
     appendFileSync(t.pin(rel), 'zz');
     writeFileSync(t.src(rel), L5);
-    assert.equal(childPin(t, [t.src(Q)], 'linked', rel, KILL, { rehash: true }).signal, 'SIGKILL');
+    killed(childPin(t, [t.src(Q)], 'linked', rel, KILL, { rehash: true }));
     assert.deepEqual([readFileSync(t.pin(rel), 'utf8'), readFileSync(t.pin(keptGood), 'utf8')], [good, good]);
     assert.equal(statSync(t.pin(keptGood)).ino, statSync(t.pin(rel)).ino);   // the kept copy is the cut-back copy, linked
     const r = await pinPaths([t.src(Q)], t.opts());
@@ -3644,7 +3680,7 @@ test('pin --rehash, that copy (its version, then bytes with no new line) whose s
   } finally { t.clean(); }
 });
 
-test('ltms pin --check after bytes with no new line were appended to a .jsonl copy, its source unchanged: the --rehash command it gives, run as printed, writes the copy again from its source; PINS.log gains one recovered line, for that version, and no rewritten line; nothing is kept, and the check then exits 0 with nothing to say (0.1.1, E4; the closure check\'s appended-junk-source-unchanged)', { skip: process.platform === 'win32' && 'needs /bin/sh' }, () => {
+test('ltms pin --check after bytes with no new line were appended to a .jsonl copy, its source unchanged: the --rehash command it gives, run as printed, writes the copy again from its source; PINS.log gains one recovered line, for that version, and no rewritten line; nothing is kept, and the check then exits 0 with nothing to say (0.1.1, E4; the closure check\'s appended-junk-source-unchanged)', { skip: NO_SH }, () => {
   const t = tree();
   try {
     assert.equal(ltms(t, ['pin', t.root, '--to', t.to]).code, 0);
@@ -3741,22 +3777,23 @@ test('pin without --rehash, bytes with no new line appended to a .jsonl copy aft
 const failureRow = (path, rel, op, code) => ({ k: 'failure', path, rel, op, code });
 const byRel = (a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0);
 
-test('ltms pin --check, a copy cut and changed at a byte while its source\'s directory can be searched but not listed (mode 0300): the --rehash command it gives fails on that directory (exit 1, a walk failure line naming it and EACCES) and records nothing, each time it is run; once the directory can be listed, the same command writes the copy back with a recovered line, keeps nothing, and the check then exits 0 with nothing to say (0.1.1, E1; the closure\'s F1, the verifier\'s case dir-300)', { skip: (NEEDS_PERMISSIONS || process.platform === 'win32') && 'needs file permissions and /bin/sh' }, () => {
+test('ltms pin --check, a copy cut and changed at a byte while its source\'s directory can be searched but not listed (mode 0300): the --rehash command it gives fails on that directory (exit 1, a walk failure line naming it and EACCES) and records nothing, each time it is run; once the directory can be listed, the same command writes the copy back with a recovered line, keeps nothing, and the check then exits 0 with nothing to say (0.1.1, E1; the closure\'s F1, the verifier\'s case dir-300)', { skip: NEEDS_PERMISSIONS || NO_SH }, () => {
   const t = tree();
   try {
     assert.equal(ltms(t, ['pin', t.root, '--to', t.to]).code, 0);
     const dir = `${P}/${SA}/subagents`, rel = `${dir}/agent-a0000000000000001.jsonl`, good = PINNED[rel];
     const bad = damage(t.pin(rel), 5);
     const log = logText(t.to), before = logLines(t.to).length;
-    chmodSync(t.src(dir), 0o300);
+    closeToReading(t.src(dir), 0o300);
     const command = `ltms pin '${t.src(P)}' --to '${t.to}' --root '${t.root}' --rehash`;
+    const args = ['pin', t.src(P), '--to', t.to, '--root', t.root, '--rehash'];
     for (let i = 0; i < 2; i++) {
       assert.equal(rehashOf(ltms(t, ['pin', '--check', t.to]).err), command);
-      const fix = runPrinted(t, command);
-      assert.deepEqual([fix.code, rowsOf(fix.out).filter((o) => o.k === 'failure')], [1, [failureRow(t.src(dir), dir, 'walk', 'EACCES')]], fix.err);
+      const fix = runOnClosed(t, command, args);
+      assert.deepEqual([fix.code, rowsOf(fix.out).filter((o) => o.k === 'failure')], [1, [failureRow(t.src(dir), dir, 'walk', NOT_ALLOWED)]], fix.err);
       assert.deepEqual([logText(t.to), readFileSync(t.pin(rel))], [log, bad]);
     }
-    chmodSync(t.src(dir), 0o700);
+    reopen(t.src(dir), 0o700);
     assert.equal(rehashOf(ltms(t, ['pin', '--check', t.to]).err), command);
     assert.equal(runPrinted(t, command).code, 0);
     assert.deepEqual(logLines(t.to).slice(before).map((l) => [l.how, l.rel, l.bytes, l.sha256, l.prev]), [['recovered', rel, len(good), sha(good), versionOf(good)]]);
@@ -3771,8 +3808,9 @@ test('pin --rehash, a copy cut and changed at a byte whose source the run cannot
   // [case, the path closed ('' is the root), its mode then, the paths given, the rel of the walk's failure, the copies damaged]
   for (const [name, closed, mode, given, failed, damaged] of [
     ['a directory it cannot list', sub, 0o000, [P], sub, [rel]],
-    ['the file given by its own path, in a directory it cannot search', sub, 0o000, [rel], rel, [rel]],
-    ['a given <sid>.jsonl, in a project directory it cannot search', P, 0o600, [sid], sid, [sid, rel]],
+    // (a directory that cannot be searched: not on Windows, where a path is opened whatever the directories on its way say)
+    ...(WIN ? [] : [['the file given by its own path, in a directory it cannot search', sub, 0o000, [rel], rel, [rel]],
+      ['a given <sid>.jsonl, in a project directory it cannot search', P, 0o600, [sid], sid, [sid, rel]]]),
     ['the root, which it cannot list', '', 0o300, [''], '', [rel]],
   ]) {
     const t = tree();
@@ -3781,11 +3819,11 @@ test('pin --rehash, a copy cut and changed at a byte whose source the run cannot
       await pinPaths([t.root], t.opts());
       const bad = damaged.map((d) => damage(t.pin(d), 5));
       const log = logText(t.to);
-      chmodSync(abs(closed), mode);
+      closeToReading(abs(closed), mode);
       const r = await pinPaths(given.map(abs), t.opts({ rehash: true }));
-      assert.deepEqual([r.lines, r.notices, r.failures], [[], [], [{ path: abs(failed), rel: failed, op: 'walk', code: 'EACCES' }]], name);
+      assert.deepEqual([r.lines, r.notices, r.failures], [[], [], [{ path: abs(failed), rel: failed, op: 'walk', code: NOT_ALLOWED }]], name);
       assert.deepEqual([logText(t.to), damaged.map((d) => readFileSync(t.pin(d)))], [log, bad], name);
-      chmodSync(abs(closed), 0o700);
+      reopen(abs(closed), 0o700);
       const again = await pinPaths(given.map(abs), t.opts({ rehash: true }));
       assert.deepEqual(again.lines.map((l) => [l.how, l.rel, l.bytes, l.sha256, l.prev, l.kept]), damaged.map((d) => ['recovered', d, len(PINNED[d]), sha(PINNED[d]), versionOf(PINNED[d]), undefined]), name);
       assert.deepEqual([again.failures, damaged.map((d) => readFileSync(t.pin(d), 'utf8')), keptIn(t.to)], [[], damaged.map((d) => PINNED[d]), []], name);
@@ -3800,23 +3838,23 @@ test('pin, a damaged copy beside a path the walk could not read, recorded as 0.1
   try {   // a pin without --rehash records the damage, though the walk could not list the directory of its source
     await pinPaths([t.root], t.opts());
     const bad = damage(t.pin(rel), 5);
-    chmodSync(t.src(sub), 0o000);
+    closeToReading(t.src(sub));
     const r = await pinPaths([t.src(P)], t.opts());
     assert.deepEqual(r.lines.map((l) => [l.how, l.rel, l.bytes, l.sha256, l.prev, l.kept]), [['recovered', rel, bad.length, sha(bad), versionOf(good), undefined]]);
-    assert.deepEqual(r.failures, [{ path: t.src(sub), rel: sub, op: 'walk', code: 'EACCES' }]);
+    assert.deepEqual(r.failures, [{ path: t.src(sub), rel: sub, op: 'walk', code: NOT_ALLOWED }]);
   } finally { t.clean(); }
   t = tree();
   try {   // a rewrite killed after its rename, before its line: the kept copy of the old version waits beside the copy
     await pinPaths([t.root], t.opts());
     writeFileSync(t.src(rel), L5);
-    assert.equal(childPin(t, [t.root], 'renamed', rel, KILL).signal, 'SIGKILL');
+    killed(childPin(t, [t.root], 'renamed', rel, KILL));
     const kept = `${sub}/agent-a0000000000000001.superseded-${sha12(good)}.jsonl`;
     assert.deepEqual([readFileSync(t.pin(rel), 'utf8'), readFileSync(t.pin(kept), 'utf8')], [L5, good]);
-    chmodSync(t.src(sub), 0o000);
+    closeToReading(t.src(sub));
     const r = await pinPaths([t.src(P)], t.opts({ rehash: true }));   // its takeover line first: the killed pin left its lock
     assert.deepEqual(r.lines.filter((l) => l.rel !== undefined).map((l) => [l.how, l.rel, l.bytes, l.sha256, l.prev, l.kept]), [['recovered', rel, len(L5), sha(L5), versionOf(good), kept]]);
-    assert.deepEqual(r.failures, [{ path: t.src(sub), rel: sub, op: 'walk', code: 'EACCES' }]);
-    chmodSync(t.src(sub), 0o700);
+    assert.deepEqual(r.failures, [{ path: t.src(sub), rel: sub, op: 'walk', code: NOT_ALLOWED }]);
+    reopen(t.src(sub), 0o700);
     checkClean(await checkPin(t.to));
   } finally { t.clean(); }
   t = tree();
@@ -3824,14 +3862,14 @@ test('pin, a damaged copy beside a path the walk could not read, recorded as 0.1
     await pinPaths([t.root], t.opts());
     const gone = `${P}/sess-named.jsonl`, bad = damage(t.pin(gone), 5);
     rmSync(t.src(gone));
-    chmodSync(t.src(`${P}/sess-named`), 0o000);
+    closeToReading(t.src(`${P}/sess-named`));
     const r = await pinPaths([t.src(P)], t.opts({ rehash: true }));
     assert.deepEqual(r.lines.map((l) => [l.how, l.rel, l.bytes, l.sha256, l.prev]), [['recovered', gone, bad.length, sha(bad), versionOf(PINNED[gone])]]);
-    assert.deepEqual(r.failures, [{ path: t.src(`${P}/sess-named`), rel: `${P}/sess-named`, op: 'walk', code: 'EACCES' }]);
+    assert.deepEqual(r.failures, [{ path: t.src(`${P}/sess-named`), rel: `${P}/sess-named`, op: 'walk', code: NOT_ALLOWED }]);
   } finally { t.clean(); }
 });
 
-test('ltms pin --rehash on a file system that gives no entry type (here a stubbed readdirSync), a copy cut and changed at a byte whose source the walk could not lstat (its directory can be listed, not searched: mode 0600): recovery records nothing, the run fails on each file of that directory (walk, EACCES), and the copy is left as it is; once the directory can be searched, the same command writes it back (0.1.1, E1; the closure\'s F1, the walk\'s third kind of failure)', { skip: (NEEDS_PERMISSIONS || process.platform === 'win32') && 'needs file permissions' }, () => {
+test('ltms pin --rehash on a file system that gives no entry type (here a stubbed readdirSync), a copy cut and changed at a byte whose source the walk could not lstat (its directory can be listed, not searched: mode 0600): recovery records nothing, the run fails on each file of that directory (walk, EACCES), and the copy is left as it is; once the directory can be searched, the same command writes it back (0.1.1, E1; the closure\'s F1, the walk\'s third kind of failure)', { skip: NEEDS_PERMISSIONS || (WIN && 'on Windows a file can be looked at in every directory that can be listed') }, () => {
   const t = tree();
   try {
     assert.equal(ltms(t, ['pin', t.root, '--to', t.to]).code, 0);
@@ -3873,12 +3911,12 @@ test('pin --rehash, a tool result (a file copied whole) cut and changed at a byt
     const rel = `${P}/${SA}/tool-results/b000000001.txt`, good = PINNED[rel], inP = RELS.filter((r) => r.startsWith(`${P}/`)).length;
     const bad = damage(t.pin(rel), 5);
     const log = logText(t.to);
-    chmodSync(t.src(rel), 0o000);
+    closeToReading(t.src(rel));
     const r = await pinPaths([t.src(P)], t.opts({ rehash: true }));
-    assert.deepEqual([r.lines, r.notices, r.failures], [[], [], [{ path: t.src(rel), rel, op: 'read', code: 'EACCES' }]]);
+    assert.deepEqual([r.lines, r.notices, r.failures], [[], [], [{ path: t.src(rel), rel, op: 'read', code: NOT_ALLOWED }]]);
     assert.deepEqual(r.coverage.files, counts({ seen: inP, unchanged: inP - 1, failed: 1 }));
     assert.deepEqual([logText(t.to), readFileSync(t.pin(rel))], [log, bad]);
-    chmodSync(t.src(rel), 0o600);
+    reopen(t.src(rel), 0o600);
     const again = await pinPaths([t.src(P)], t.opts({ rehash: true }));
     // S368: a file copied whole holds no line that tells damage from a version: what the copy held is kept beside it
     const aside = `${rel}.superseded-${sha12(bad)}`;
@@ -3912,12 +3950,13 @@ test('pin --rehash, the copy of a source of mode 0400 (a copy has its source\'s 
     try {
       chmodSync(t.src(rel), 0o400);
       await pinPaths([t.root], t.opts());
-      assert.equal(modeOf(t.pin(rel)), 0o400, name);
+      assert.equal(modeOf(t.pin(rel)), asShown(0o400), name);
+      // on Windows the copy is now read-only, as one made before ltms wrote every copy there so that it can be renamed over
       chmodSync(t.pin(rel), 0o600); appendFileSync(t.pin(rel), 'zz'); chmodSync(t.pin(rel), 0o400);
       chmodSync(t.src(rel), 0o600); writeFileSync(t.src(rel), content); chmodSync(t.src(rel), 0o400);
       const r = await pinPaths([t.src(Q)], t.opts({ rehash: true }));
       assert.deepEqual(r.failures, [], name);
-      assert.deepEqual([readFileSync(t.pin(cutBack), 'utf8'), modeOf(t.pin(cutBack))], [good, 0o400], name);
+      assert.deepEqual([readFileSync(t.pin(cutBack), 'utf8'), modeOf(t.pin(cutBack))], [good, asShown(0o400)], name);
       checkClean(await checkPin(t.to));
     } finally { t.clean(); }
   }
@@ -3932,11 +3971,11 @@ test('pin --rehash, a copy holding its version followed by bytes with no new lin
       appendFileSync(t.pin(rel), 'zz');
       writeFileSync(t.src(rel), content);
       const log = logText(t.to);
-      chmodSync(t.pin(Q), 0o500);
+      closeToWriting(t.pin(Q));
       const r = await pinPaths([t.src(Q)], t.opts({ rehash: true }));
-      assert.deepEqual([r.lines, r.failures, r.coverage.files], [[], [{ path: t.pin(rel), rel, op: 'write', code: 'EACCES' }], counts({ seen: 1, failed: 1 })], name);
+      assert.deepEqual([r.lines, r.failures, r.coverage.files], [[], [{ path: t.pin(rel), rel, op: 'write', code: NOT_ALLOWED }], counts({ seen: 1, failed: 1 })], name);
       assert.deepEqual([logText(t.to), readFileSync(t.pin(rel), 'utf8'), readdirSync(t.pin(Q))], [log, `${good}zz`, [`${SB}.jsonl`]], name);
-      chmodSync(t.pin(Q), 0o700);
+      reopen(t.pin(Q), 0o700);
       const again = await pinPaths([t.src(Q)], t.opts({ rehash: true }));
       assert.deepEqual([again.failures, again.coverage.files], [[], counts({ seen: 1, [how]: 1 })], name);
       checkClean(await checkPin(t.to));
@@ -3960,7 +3999,7 @@ test('pin --rehash, Claude Code\'s own set-aside copy (<name>.jsonl.superseded-<
   } finally { t.clean(); }
 });
 
-test('ltms pin --check, a changed copy of a file pinned by its own path directly in a project directory named .git, which no walk enters (of the root, or of that directory): the --rehash command names the file itself, not its project directory; run as printed, it writes the copy back, and the check then exits 0 (0.1.1, E2; the closure\'s F2, the verifier\'s V17)', { skip: process.platform === 'win32' && 'needs /bin/sh' }, () => {
+test('ltms pin --check, a changed copy of a file pinned by its own path directly in a project directory named .git, which no walk enters (of the root, or of that directory): the --rehash command names the file itself, not its project directory; run as printed, it writes the copy back, and the check then exits 0 (0.1.1, E2; the closure\'s F2, the verifier\'s V17)', { skip: NO_SH }, () => {
   const t = tree();
   try {
     const rel = `.git/${SA}.jsonl`;
@@ -4000,7 +4039,7 @@ test('README and docs/library.md say what the closure round of 0.1.1 changed: un
 /** The command after "To pin them: " on --check's line on the files behind the pin, or null when it gives none. */
 const pinCommandOf = (err) => err.split('\n').find((l) => l.includes('To pin them: '))?.split('To pin them: ')[1] ?? null;
 
-test('ltms pin --check, a current copy cut and changed at a byte, its source unchanged: the line on the files behind the pin gives no pin command beside the --rehash and says to run that first; the --rehash, run as printed, writes the copy back, nothing is kept as an old copy, and a check run again is clean (0.1.2: 0.1.1 gave the plain pin there)', () => {
+test('ltms pin --check, a current copy cut and changed at a byte, its source unchanged: the line on the files behind the pin gives no pin command beside the --rehash and says to run that first; the --rehash, run as printed, writes the copy back, nothing is kept as an old copy, and a check run again is clean (0.1.2: 0.1.1 gave the plain pin there)', { skip: NO_SH }, () => {
   const t = tree();
   try {
     assert.equal(ltms(t, ['pin', t.root, '--to', t.to]).code, 0);
@@ -4036,7 +4075,7 @@ test('GUARD (green on 0.1.1 too): the plain pin, run before the --rehash after a
   } finally { t.clean(); }
 });
 
-test('ltms pin --check, a pin made under a root other than the default: the pin command on the files behind the pin names that root with --root, and runs as printed (0.1.2: 0.1.1 left --root out, and its command was refused, exit 2)', () => {
+test('ltms pin --check, a pin made under a root other than the default: the pin command on the files behind the pin names that root with --root, and runs as printed (0.1.2: 0.1.1 left --root out, and its command was refused, exit 2)', { skip: NO_SH }, () => {
   const t = tree();
   try {
     const other = join(t.tmp, 'other root');
@@ -4074,7 +4113,7 @@ test('ltms pin --check --root <a root PINS.log does not record>: the files behin
   } finally { t.clean(); }
 });
 
-test("pin into a directory whose name holds a single quote, open to other users: the notice's chmod command runs as printed and closes it (0.1.2: 0.1.1 put the path between bare quotes, which /bin/sh cannot read)", { skip: process.platform === 'win32' && 'modes do not apply on win32' }, async () => {
+test("pin into a directory whose name holds a single quote, open to other users: the notice's chmod command runs as printed and closes it (0.1.2: 0.1.1 put the path between bare quotes, which /bin/sh cannot read)", { skip: NO_MODES }, async () => {
   const t = tree();
   try {
     const to = join(t.tmp, "it's pins");
@@ -4091,7 +4130,7 @@ test("pin into a directory whose name holds a single quote, open to other users:
   } finally { t.clean(); }
 });
 
-test("checkPin while a pin holds the lock, in a directory whose name holds a single quote: the rm command in its message gives /bin/sh the lock's path as one word (0.1.2: 0.1.1 put it between bare quotes)", async () => {
+test("checkPin while a pin holds the lock, in a directory whose name holds a single quote: the rm command in its message gives /bin/sh the lock's path as one word (0.1.2: 0.1.1 put it between bare quotes)", { skip: NO_SH }, async () => {
   const t = tree();
   try {
     const to = join(t.tmp, "it's pins"), t2 = { ...t, to };
@@ -4105,25 +4144,25 @@ test("checkPin while a pin holds the lock, in a directory whose name holds a sin
   } finally { t.clean(); }
 });
 
-test("ltms pin --from-hook with nothing on standard input, its root holding a single quote, a double quote and a backslash: the usage message's command prints JSON whose transcript_path is under that root, in /bin/sh and in dash where there is one (0.1.2: 0.1.1 put the root unescaped between bare quotes, and gave echo, which dash reads backslashes in)", () => {
+test("ltms pin --from-hook with nothing on standard input, its root holding a single quote, a double quote and a backslash: the usage message's command prints JSON whose transcript_path is under that root, in /bin/sh and in dash where there is one (0.1.2: 0.1.1 put the root unescaped between bare quotes, and gave echo, which dash reads backslashes in)", { skip: NO_SH }, () => {
   const t = tree();
   try {
-    const weird = join(t.tmp, `a'b"c\\d`);
+    const weird = join(t.tmp, WIN ? "a'b c" : `a'b"c\\d`);   // a name on Windows holds no double quote and no backslash (the path does)
     mkdirSync(weird);
     const r = ltms(t, ['pin', '--from-hook', '--to', t.to, '--root', weird], { input: '' });
     assert.equal(r.code, 2, r.err);
     const m = /to try it by hand: (.*) \| ltms pin --from-hook --to /.exec(r.err);
     assert.ok(m, r.err);
-    const shells = ['/bin/sh', ...['/usr/bin/dash', '/bin/dash'].filter((p) => existsSync(p)).slice(0, 1)];
+    const shells = [undefined, ...['/usr/bin/dash', '/bin/dash'].filter((p) => existsSync(p)).slice(0, 1)];   // undefined: sh
     for (const shell of shells) {
-      const sh = spawnSync(shell, ['-c', m[1]], { encoding: 'utf8' });
-      assert.equal(sh.status, 0, `${shell}: ${sh.stderr}`);
-      assert.equal(JSON.parse(sh.stdout).transcript_path, `${weird}/<project>/<session>.jsonl`, shell);
+      const ran = sh(m[1], { shell });
+      assert.equal(ran.status, 0, `${shell}: ${ran.stderr}`);
+      assert.equal(JSON.parse(ran.stdout).transcript_path, join(weird, '<project>', '<session>.jsonl'), shell);
     }
   } finally { t.clean(); }
 });
 
-test('ltms pin --check, a mismatch only in a kept copy (which no --rehash writes) and a source missing from the pin: the closing line gives no --rehash, so the line on the files behind the pin gives the pin command, with --root, and it runs as printed (0.1.2: the pin command is withheld only beside a --rehash, not beside any damage)', () => {
+test('ltms pin --check, a mismatch only in a kept copy (which no --rehash writes) and a source missing from the pin: the closing line gives no --rehash, so the line on the files behind the pin gives the pin command, with --root, and it runs as printed (0.1.2: the pin command is withheld only beside a --rehash, not beside any damage)', { skip: NO_SH }, () => {
   const t = tree();
   try {
     assert.equal(ltms(t, ['pin', t.root, '--to', t.to]).code, 0);
@@ -4148,7 +4187,7 @@ test('ltms pin --check, a mismatch only in a kept copy (which no --rehash writes
   } finally { t.clean(); }
 });
 
-test('ltms pin --check, a current copy deleted while its source is moved out of the root: a missing copy holds no bytes a pin could record, so the pin command is still given, and run as printed it pins the other files and keeps nothing; with the source back, the --rehash restores the copy and the check is clean (0.1.2; S360: the mutant that withholds here too survived every other test)', () => {
+test('ltms pin --check, a current copy deleted while its source is moved out of the root: a missing copy holds no bytes a pin could record, so the pin command is still given, and run as printed it pins the other files and keeps nothing; with the source back, the --rehash restores the copy and the check is clean (0.1.2; S360: the mutant that withholds here too survived every other test)', { skip: NO_SH }, () => {
   const t = tree();
   try {
     assert.equal(ltms(t, ['pin', t.root, '--to', t.to]).code, 0);
@@ -4217,7 +4256,7 @@ test('S367 temps: a temp a killed pin left, holding a version that neither the s
     await pinPaths([t.root], t.opts());
     appendFileSync(t.src(rel), only);                            // the session grows
     const c = childPin(t, [t.root], 'temp-written', rel, KILL);  // a pin dies with the grown version in its temp
-    assert.equal(c.signal, 'SIGKILL', c.stderr);
+    killed(c);
     assert.equal(readFileSync(join(t.to, P, `.${SA}.jsonl.ltms-tmp-${c.pid}`), 'utf8'), L1 + L2 + only);
     writeFileSync(t.src(rel), L4);                               // Claude Code rewrites the transcript before the next pin
     const r = await pinPaths([t.root], t.opts());
@@ -4343,7 +4382,7 @@ test('S368 A9: a source whose mtime lies past the range of a JavaScript Date is 
   } finally { t.clean(); }
 });
 
-test('S368 A8: under win32 rules, a file whose path holds a colon is not pinned, since its line could not be read back; a copy pinned under linux rules is not written over, and recovery adds no line it could not read', async () => {
+test('S368 A8: under win32 rules, a file whose path holds a colon is not pinned, since its line could not be read back; a copy pinned under linux rules is not written over, and recovery adds no line it could not read', { skip: WIN && 'a colon in a name on Windows names a stream of the file before it: no file there has such a name' }, async () => {
   const t = tree();
   try {
     const rel = `${P}/${SA}/mcp-tasks/server:task-1.json`;
@@ -4380,17 +4419,17 @@ test("S368 A4: a source named like a kept copy that a line names is not pinned o
   } finally { t.clean(); }
 });
 
-test('S368 A5: a directory of the pin that can be written but not listed is not written into: its files are failures before anything is written, and the version its copy holds stays; once it can be listed, the rewrite is pinned and the old version kept', { skip: NEEDS_PERMISSIONS || (process.platform === 'win32' && 'modes do not apply on win32') }, async () => {
+test('S368 A5: a directory of the pin that can be written but not listed is not written into: its files are failures before anything is written, and the version its copy holds stays; once it can be listed, the rewrite is pinned and the old version kept', { skip: NEEDS_PERMISSIONS }, async () => {
   const t = tree();
   try {
     const rel = `${Q}/${SB}.jsonl`, v1 = PINNED[rel];
     await pinPaths([t.src(Q)], t.opts());
     writeFileSync(t.src(rel), L4);
-    chmodSync(join(t.to, Q), 0o300);
+    closeToReading(join(t.to, Q), 0o300);
     let r;
-    try { r = await pinPaths([t.src(Q)], t.opts()); } finally { chmodSync(join(t.to, Q), 0o700); }
+    try { r = await pinPaths([t.src(Q)], t.opts()); } finally { reopen(join(t.to, Q), 0o700); }
     assert.equal(readFileSync(t.pin(rel), 'utf8'), v1, 'the copy still holds v1');
-    assert.deepEqual(r.failures.map((f) => [f.rel, f.op, f.code]), [[rel, 'write', 'EACCES']]);
+    assert.deepEqual(r.failures.map((f) => [f.rel, f.op, f.code]), [[rel, 'write', NOT_ALLOWED]]);
     assert.deepEqual(r.lines, []);
     const r2 = await pinPaths([t.src(Q)], t.opts());
     assert.deepEqual(r2.failures, []);
@@ -4400,17 +4439,17 @@ test('S368 A5: a directory of the pin that can be written but not listed is not 
   } finally { t.clean(); }
 });
 
-test('S368 A5: the pin directory itself can be written but not listed: the run stops before any file (a failure, op to), and every copy stays as it was', { skip: NEEDS_PERMISSIONS || (process.platform === 'win32' && 'modes do not apply on win32') }, async () => {
+test('S368 A5: the pin directory itself can be written but not listed: the run stops before any file (a failure, op to), and every copy stays as it was', { skip: NEEDS_PERMISSIONS }, async () => {
   const t = tree();
   try {
     const rel = `${Q}/${SB}.jsonl`, v1 = PINNED[rel];
     await pinPaths([t.root], t.opts());
     const before = snapshot(t.to);
     writeFileSync(t.src(rel), L4);
-    chmodSync(t.to, 0o300);
+    closeToReading(t.to, 0o300);
     let r;
-    try { r = await pinPaths([t.root], t.opts()); } finally { chmodSync(t.to, 0o700); }
-    assert.deepEqual(r.failures.map((f) => [f.path, f.op, f.code]), [[t.to, 'to', 'EACCES']]);
+    try { r = await pinPaths([t.root], t.opts()); } finally { reopen(t.to, 0o700); }
+    assert.deepEqual(r.failures.map((f) => [f.path, f.op, f.code]), [[t.to, 'to', NOT_ALLOWED]]);
     assert.deepEqual([r.lines, r.coverage.files.seen], [[], 0]);
     assert.deepEqual(snapshot(t.to), before);
     assert.equal(readFileSync(t.pin(rel), 'utf8'), v1);
@@ -4428,7 +4467,7 @@ async function a1(t) {
   writeFileSync(t.src(rel), A); await pinPaths([t.root], t.opts());
   writeFileSync(t.src(rel), C);
   const c = childPin(t, [t.root], 'renamed', rel, KILL);
-  assert.equal(c.signal, 'SIGKILL', c.stderr);
+  killed(c);
   assert.equal(readFileSync(t.pin(rel), 'utf8'), C, 'precondition: C renamed in, with no line');
   writeFileSync(t.src(rel), A);
   return { rel, A, C };
@@ -4476,7 +4515,7 @@ test('S368 A1: a pin killed between a rename and its line; the file then grows f
     writeFileSync(t.src(rel), A); await pinPaths([t.root], t.opts());
     writeFileSync(t.src(rel), C);
     const c = childPin(t, [t.root], 'renamed', rel, KILL);
-    assert.equal(c.signal, 'SIGKILL', c.stderr);
+    killed(c);
     writeFileSync(t.src(rel), `${A} `);                     // grows from A
     const r = await pinPaths([t.root], t.opts());
     assert.deepEqual(r.failures, []);
@@ -4531,7 +4570,7 @@ test('S368 C2: a lock removed by hand while its pin runs: that pin stops at its 
 
 test("S368: a lock taken by another pin while this one runs (the dead lock's double takeover, README's window): this pin stops before its first write (lock-lost) and leaves the other's lock", async () => {
   const t = tree();
-  const other = spawn('sleep', ['30']);
+  const other = spawn(...IDLE);
   try {
     const rel = `${Q}/${SB}.jsonl`;
     await pinPaths([t.src(Q)], t.opts());
@@ -4675,7 +4714,7 @@ test('S368 A1, a version of another size: a pin killed between a rename and its 
     writeFileSync(t.src(rel), A); await pinPaths([t.root], t.opts());
     writeFileSync(t.src(rel), C);
     const c = childPin(t, [t.root], 'renamed', rel, KILL);
-    assert.equal(c.signal, 'SIGKILL', c.stderr);
+    killed(c);
     writeFileSync(t.src(rel), A);
     const r = await pinPaths([t.root], t.opts());
     assert.deepEqual(r.failures, []);
@@ -4760,7 +4799,7 @@ test('S368 (re-check B1): a temp file a killed pin left holding a whole version 
     await pinPaths([t.root], t.opts());
     appendFileSync(t.src(rel), L4);
     const c = childPin(t, [t.root], 'temp-written', rel, KILL);   // the grown version whole in its temp
-    assert.equal(c.signal, 'SIGKILL', c.stderr);
+    killed(c);
     const r = await pinPaths([t.src(P)], t.opts());               // another project's pin
     assert.deepEqual(r.failures, []);
     writeFileSync(t.src(rel), L1);                                 // the source is rewritten before Q is pinned again
@@ -4771,7 +4810,7 @@ test('S368 (re-check B1): a temp file a killed pin left holding a whole version 
 
 test('S368 (re-check A1): --rehash, a .jsonl copy holding its version and then bytes no pin wrote, its source with no whole line: a pin whose lock was taken meanwhile stops before cutting the copy back (lock-lost)', async () => {
   const t = tree();
-  const other = spawn('sleep', ['30']);
+  const other = spawn(...IDLE);
   try {
     const rel = `${P}/sess-named.jsonl`;
     await pinPaths([t.src(P)], t.opts());
@@ -4873,7 +4912,7 @@ test(`S369 memory: a ${BIG_MB} MiB temp a killed pin left, settled by the next p
     assert.deepEqual(pinPeak(t, [t.src(Q)]).r.failures, []);
     appendFileSync(t.src(rel), L4);
     const c = childPin(t, [t.src(Q)], 'temp-written', rel, KILL, { chunkBytes: 1 << 20 });   // dies with v1 + L4 whole in its temp
-    assert.equal(c.signal, 'SIGKILL', c.stderr);
+    killed(c);
     const k = `${Q}/${SB}.superseded-${sha12(v1 + L4)}.jsonl`;
     const s = pinPeak(t, [t.src(Q)]);
     assert.deepEqual(s.r.failures, []);
@@ -4930,7 +4969,7 @@ test('S369 chunks: at every chunk size (1 to 64 bytes), a transcript and a tool 
 });
 
 test('S369 (the re-check\'s B2, C2): a source deleted, replaced by a rename, rewritten in place or cut short after the pin read it (at the step read) is pinned as the pin read it: one read, the copy written from the bytes it hashed, as in 0.2.1 (a first version read the source again, and lost the version: ENOENT, source-changed)', async () => {
-  for (const change of ['deleted', 'renamed over', 'rewritten', 'cut short']) {
+  for (const change of ['deleted', ...(NO_RENAME_OVER_OPEN ? [] : ['renamed over']), 'rewritten', 'cut short']) {   // Windows refuses a rename over a file that is open
     const t = tree();
     try {
       const rel = `${Q}/${SB}.jsonl`, v2 = PINNED[rel] + L4;
@@ -4951,7 +4990,7 @@ test('S369 (the re-check\'s B2, C2): a source deleted, replaced by a rename, rew
   }
 });
 
-test('S369 (the re-check\'s A1): a file replaced at every pin while the pin reads it (renamed over at the step read) is pinned at each run, one whole version a run, as the run read it (a first version failed every such run, source-changed, and kept no version)', async () => {
+test('S369 (the re-check\'s A1): a file replaced at every pin while the pin reads it (renamed over at the step read) is pinned at each run, one whole version a run, as the run read it (a first version failed every such run, source-changed, and kept no version)', { skip: NO_RENAME_OVER_OPEN }, async () => {
   const t = tree();
   try {
     const rel = `${Q}/${SB}.jsonl`, v = (i) => `{"type":"user","text":"version ${i}"}\n`;
@@ -5161,7 +5200,7 @@ test('S369 temps: a temp a killed pin left (a rewrite to a shorter version), bes
     await pinPaths([t.src(Q)], t.opts());
     writeFileSync(t.src(rel), L5);                                   // a rewrite to fewer bytes than the copy holds
     const c = childPin(t, [t.src(Q)], 'temp-written', rel, KILL);
-    assert.equal(c.signal, 'SIGKILL', c.stderr);
+    killed(c);
     writeFileSync(t.src(rel), L4 + L4);                              // the source moves on: L5 is in the temp only
     const r = await pinPaths([t.src(Q)], t.opts());
     assert.deepEqual(r.failures, []);
@@ -5277,7 +5316,7 @@ test('S369 (the closure check\'s V4): an error closing the copy\'s temp, or cutt
 });
 
 test('S369: a file rewritten at the same size is read first without a temp; the temp is written by a second read through the same descriptor, its bytes checked: written in place between the two reads, it fails (source-changed) and is pinned by the next pin; renamed over meanwhile, the version read is pinned', async () => {
-  for (const change of ['in place', 'renamed over']) {
+  for (const change of ['in place', ...(NO_RENAME_OVER_OPEN ? [] : ['renamed over'])]) {   // Windows refuses a rename over a file that is open
     const t = tree();
     try {
       const rel = `${Q}/${SB}.jsonl`, v1 = PINNED[rel], k = `${Q}/${SB}.superseded-${sha12(v1)}.jsonl`;

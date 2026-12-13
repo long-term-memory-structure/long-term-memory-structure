@@ -16,13 +16,14 @@
 // Node only (node:fs, node:crypto, node:path, node:os). The package's "." entry, the parser, imports nothing from Node.
 
 import {
-  closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSync, futimesSync, linkSync, lstatSync, mkdirSync, openSync,
+  chmodSync, closeSync, constants as fsConstants, fstatSync, fsyncSync, ftruncateSync, futimesSync, linkSync, lstatSync, mkdirSync, openSync,
   readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeSync,
 } from 'node:fs';
 import type { BigIntStats, Dirent, Stats } from 'node:fs';
 import { createHash, type Hash } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { homedir, hostname } from 'node:os';
+import { quoted, windowsPath } from './shell.js';
 
 // ---- the types ---------------------------------------------------------------------------------------------------
 
@@ -93,7 +94,8 @@ export interface PinOptions {
   /** how long to wait for a lock held by a running pin, in ms; default 30000 */
   lockWaitMs?: number;
   /** the platform whose rules apply; default `process.platform`. darwin and win32 compare paths without case; win32
-   *  retries a rename that fails with EPERM, EACCES or EBUSY, and fsyncs no directory */
+   *  retries a rename that fails with EPERM, EACCES or EBUSY, fsyncs no directory, makes no copy read-only, and gives the
+   *  commands of Windows' shells in its messages */
   platform?: string;
   /** called at each step of each file's write (the tests use it to stop a pin at a chosen step) */
   onStep?: (step: PinStep, rel: string) => void;
@@ -622,10 +624,6 @@ function inside(a: string, b: string, platform: string): boolean {
 }
 /** A path as it was given, and its real path when that is not just the given one made absolute. */
 const shown = (given: string, real: string): string => (resolve(given) === real ? `'${given}'` : `'${given}' (real path '${real}')`);
-/** A path as one word of a command a notice gives, by cli.ts's rule for the commands it gives (its `quoted`): in single
- *  quotes, with every ' and every backslash written outside them, as backslash-quote and backslash-backslash, so the
- *  command runs as printed in sh, bash, zsh and fish whatever the path holds. */
-const quoted = (s: string): string => `'${s.replace(/['\\]/g, (c) => `'\\${c}'`)}'`;
 /** A rel read from PINS.log is used only when it cannot lead out of the pin. */
 function safeRel(r: unknown, platform: string): r is string {
   return typeof r === 'string' && r.length > 0 && !r.includes('\0') && !isAbsolute(r)
@@ -988,7 +986,7 @@ function lockSeen(path: string, holder: PinLockHolder | null): LockSeen {
   return running(holder.pid) ? 'running' : 'dead';
 }
 
-function busy(path: string, holder: PinLockHolder | null, seen: LockSeen, waitedMs: number): PinBusy {
+function busy(path: string, holder: PinLockHolder | null, seen: LockSeen, waitedMs: number, platform: string): PinBusy {
   const waited = `${(waitedMs / 1000).toFixed(1)} s`;
   const who = holder === null
     ? `could not be read as a pin's lock (a pid, a host and a start time), so which process holds it cannot be told; it was still there after ${waited}`
@@ -998,7 +996,7 @@ function busy(path: string, holder: PinLockHolder | null, seen: LockSeen, waited
         ? `is held by pid ${holder.pid} in another PID namespace on this host (a container or a sandbox: ${holder.pidns}), since ${holder.started}; whether that process still runs cannot be seen from here, so it counts as running, and it still held the lock after ${waited}`
         : `is held by pid ${holder.pid} on this host, since ${holder.started}; a process with that pid is running, and it still held the lock after ${waited}`;
   return { k: 'busy', lock: path, holder, otherHost: seen === 'other-host', otherNamespace: seen === 'other-namespace', waitedMs,
-    message: `the lock '${path}' ${who}. If no pin is running, remove the lock: rm ${quoted(path)}` };
+    message: `the lock '${path}' ${who}. If no pin is running, remove the lock: rm ${quoted(path, platform)}` };
 }
 
 /** The lock this pin took no longer holds what it wrote into it (removed, or another pin's), or PINS.log is no longer the
@@ -1017,7 +1015,7 @@ interface Stop { signal: NodeJS.Signals | null }
  *  temp file is then linked to the lock's name, which fails when the lock exists, so a lock is never seen empty. A
  *  lock whose pid no longer runs on this host is taken over; any other is waited for, up to waitMs, unless a signal
  *  stops the wait (`stopped`). */
-async function acquire(to: string, waitMs: number, stop: Stop): Promise<Acquired> {
+async function acquire(to: string, waitMs: number, stop: Stop, platform: string): Promise<Acquired> {
   const path = join(to, LOCK), tmp = join(to, tempName(LOCK));
   const me = self();
   const body = JSON.stringify({ pid: process.pid, host: hostname(), started: now(),
@@ -1062,7 +1060,7 @@ async function acquire(to: string, waitMs: number, stop: Stop): Promise<Acquired
         continue;
       }
       const waited = Date.now() - t0;
-      if (waited >= waitMs) return busy(path, holder, seen, waited);
+      if (waited >= waitMs) return busy(path, holder, seen, waited, platform);
       await sleep(Math.min(LOCK_POLL_MS, waitMs - waited));
       if (stop.signal !== null) return { k: 'stopped' };
     }
@@ -1328,7 +1326,7 @@ function pinOne(rel: string, src: string, e: Env): Outcome {
   const makeTemp = (): number => {
     e.guard();
     made = mkdirSync(dir, { recursive: true, mode: DIR_MODE });
-    fd = openSync(tmp, 'wx', FILE_MODE & Number(st.mode));   // 0600, or the source's mode when it is stricter
+    fd = openSync(tmp, 'wx', modeOfCopy(Number(st.mode), e.platform));
     open = true;
     return fd;
   };
@@ -1540,13 +1538,28 @@ const startsWith = (b: Pass, v: FileState): boolean => b.bytes >= v.bytes && b.a
 const damageAfter = (b: Pass, v: FileState, rel: string): boolean =>
   rel.endsWith('.jsonl') && b.bytes > v.bytes && !b.nlAfter;
 
+/** The mode a copy is made with: 0600, or its source's when that is stricter. On win32 a mode says only whether a file is
+ *  read-only, which keeps no one from reading it and keeps every later pin from renaming over it: 0600. */
+const modeOfCopy = (source: number, platform: string): number => (platform === 'win32' ? FILE_MODE : FILE_MODE & source);
+
+/** Makes a read-only file of the pin writable; false when it is not read-only, not there, or not ours to change. */
+function madeWritable(path: string): boolean {
+  try {
+    if (lstatSync(path).mode & 0o200) return false;
+    chmodSync(path, FILE_MODE);
+    return true;
+  } catch { return false; }
+}
+
 /** Renames tmp over dst. On win32, a rename that fails with EPERM, EACCES or EBUSY is retried RENAME_TRIES times,
- *  RENAME_PAUSE_MS apart, onRetry called before each retry. */
+ *  RENAME_PAUSE_MS apart, onRetry called before each retry. A dst that is read-only (made so by hand, or by an ltms that
+ *  gave copies their source's mode there) would be refused at every try: it is made writable first. */
 function renameOver(tmp: string, dst: string, platform: string, onRetry?: () => void): void {
   for (let attempt = 0; ; attempt++) {
     try { renameSync(tmp, dst); return; }
     catch (err) {
       if (platform !== 'win32' || !RENAME_RETRY.has(codeOf(err)) || attempt >= RENAME_TRIES) throw err;
+      if (attempt === 0 && madeWritable(dst)) continue;
       onRetry?.();
       sleepSync(RENAME_PAUSE_MS);
     }
@@ -1574,7 +1587,7 @@ function cutBack(dst: string, v: FileState, seen: { bytes: number; sha256: strin
   const st = lstatSync(dst, { bigint: true });
   const dir = dirname(dst), tmp = join(dir, tempName(basename(dst), 1));
   const mtime = (v.mtime === null ? null : secondsOf(v.mtime)) ?? Number(st.mtimeNs) / 1e9;
-  const fd = openSync(tmp, 'wx', FILE_MODE & Number(st.mode));
+  const fd = openSync(tmp, 'wx', modeOfCopy(Number(st.mode), platform));
   try {
     try {
       const cfd = openRegular(dst, fsConstants.O_RDONLY);
@@ -1756,6 +1769,10 @@ function keptSourceGone(st: LogState, w: Walk, present: Set<string>, root: strin
   return n;
 }
 
+/** The signal a stopped pin ends its process with: the one it got. Windows gives a process SIGHUP when its console window is
+ *  closed, and cannot send it (process.kill throws ENOSYS): there SIGTERM, which ends it as the others do. */
+const raised = (signal: NodeJS.Signals, platform: string): NodeJS.Signals => (platform === 'win32' && signal === 'SIGHUP' ? 'SIGTERM' : signal);
+
 /** Copies the files of the sweep's shape under the given paths into options.to, and appends what changed to
  *  <to>/PINS.log. Resolves to a refusal (nothing written), `busy` (the lock stayed held for the whole wait), or the
  *  run's coverage. Errors of one file are failures in the result; an error thrown by onStep, or a bug, is thrown on,
@@ -1789,7 +1806,7 @@ export async function pinPaths(paths: readonly string[], options: PinOptions): P
     try { mode = lstatSync(to).mode & 0o777; } catch { /* made a moment ago: the lock, next, reports what is wrong */ }
     // what others can do there depends on the mode: it is said as such, never that pin's files are safe from them (whoever
     // can write into the directory can put a file of their own at PINS.log's name)
-    if (mode & 0o077) notices.push(`the pin directory '${to}' is open to other users (mode ${mode.toString(8).padStart(4, '0')}): those its mode lets read it can list the names in it, and those it lets write into it can replace pin's files with their own. To close it: chmod 700 ${quoted(to)}`);
+    if (mode & 0o077) notices.push(`the pin directory '${to}' is open to other users (mode ${mode.toString(8).padStart(4, '0')}): those its mode lets read it can list the names in it, and those it lets write into it can replace pin's files with their own. To close it: chmod 700 ${quoted(to, platform)}`);
   }
   const lockWait = typeof options.lockWaitMs === 'number' && options.lockWaitMs >= 0 ? options.lockWaitMs : LOCK_WAIT_MS;
   // the signal listeners come before the lock and go after it: a signal that finds no listener ends the process at
@@ -1801,7 +1818,7 @@ export async function pinPaths(paths: readonly string[], options: PinOptions): P
   for (const s of SIGNALS) process.on(s, onSignal);
   process.on('exit', onExit);
   try {
-    const got = await acquire(to, lockWait, stop);
+    const got = await acquire(to, lockWait, stop, platform);
     if (got.k === 'busy') return got;
     if (got.k === 'failed') { failures.push(got.failure); return done(); }
     if (got.k === 'stopped') {
@@ -1815,7 +1832,7 @@ export async function pinPaths(paths: readonly string[], options: PinOptions): P
     const blindTo = scan.unlisted.get('');
     if (blindTo !== undefined) {
       failures.push({ path: to, rel: null, op: 'to', code: blindTo });
-      notices.push(`the pin directory '${to}' could not be listed (${blindTo}), so what it holds cannot be seen, and nothing was written into it. See its mode and owner: ls -ld ${quoted(to)}`);
+      notices.push(`the pin directory '${to}' could not be listed (${blindTo}), so what it holds cannot be seen, and nothing was written into it. ${platform === 'win32' ? `See who may read it: icacls ${windowsPath(to)}` : `See its mode and owner: ls -ld ${quoted(to, platform)}`}`);
       return done();
     }
     const logPath = join(to, LOG);
@@ -1899,7 +1916,7 @@ export async function pinPaths(paths: readonly string[], options: PinOptions): P
     if (held !== null) release(held);
     for (const s of SIGNALS) process.removeListener(s, onSignal);
     process.removeListener('exit', onExit);
-    if (stop.signal !== null && process.listenerCount(stop.signal) === 0) process.kill(process.pid, stop.signal);
+    if (stop.signal !== null && process.listenerCount(stop.signal) === 0) process.kill(process.pid, raised(stop.signal, platform));
   }
 }
 
@@ -1970,7 +1987,7 @@ export async function checkPin(dir: string, options: PinCheckOptions = {}): Prom
     const seen = lockSeen(lockPath, holder);
     if (seen === 'dead') break;   // a pin that stopped without removing it: reported below
     const waited = Date.now() - t0;
-    if (waited >= lockWait) return busy(lockPath, holder, seen, waited);
+    if (waited >= lockWait) return busy(lockPath, holder, seen, waited, platform);
     await sleep(Math.min(LOCK_POLL_MS, lockWait - waited));
   }
   let log: { bytes: Buffer; names: number };
@@ -1986,7 +2003,7 @@ export async function checkPin(dir: string, options: PinCheckOptions = {}): Prom
   // a pin refuses a log that has another name (prepare), so none runs here until it is the only one: this notice says so
   // once, and no other says what a next pin would do
   const pinRuns = log.names <= 1;
-  if (!pinRuns) notices.push(`'${join(d, LOG)}' has ${log.names} names (hard links to one file): a pin refuses a log that has another name, so every pin into '${d}' is refused until only one name is left. Find its other names: find / -samefile ${quoted(join(d, LOG))} 2>/dev/null`);
+  if (!pinRuns) notices.push(`'${join(d, LOG)}' has ${log.names} names (hard links to one file): a pin refuses a log that has another name, so every pin into '${d}' is refused until only one name is left. Find its other names: ${platform === 'win32' ? `fsutil hardlink list ${windowsPath(join(d, LOG))}` : `find / -samefile ${quoted(join(d, LOG), platform)} 2>/dev/null`}`);
   if (st.root === null) notices.push(`line 1 of '${join(d, LOG)}' is not the line that records the root, so which root the copies are measured from is not known${options?.root === undefined ? '; give the root to measure the staleness' : ''}.`);
 
   const chainBreaks: PinChainBreak[] = [];
@@ -2044,7 +2061,7 @@ export async function checkPin(dir: string, options: PinCheckOptions = {}): Prom
     // the wait at the start leaves one window: a pin that took the lock after it
     else if (lockLive(join(d, LOCK), lock)) notices.push(`a pin took the lock '${join(d, LOCK)}' while this check ran (pid ${lock.pid} on ${lock.host}, since ${lock.started}): a copy it was writing can read as damage here; check again when it is done.`);
   } catch (e) {   // no lock; or one that is not a regular file, which every pin fails at
-    if (e instanceof NotRegularFile) notices.push(`'${join(d, LOCK)}' ${e.link ? 'is a symbolic link' : `is not a regular file (it is ${e.kind})`}, so it is not read as a pin's lock${pinRuns ? '; a pin fails at it (not-a-regular-file) until it is gone' : ''}. See what it is: ls -l ${quoted(join(d, LOCK))}`);
+    if (e instanceof NotRegularFile) notices.push(`'${join(d, LOCK)}' ${e.link ? 'is a symbolic link' : `is not a regular file (it is ${e.kind})`}, so it is not read as a pin's lock${pinRuns ? '; a pin fails at it (not-a-regular-file) until it is gone' : ''}. See what it is: ls -l ${quoted(join(d, LOCK), platform)}`);
   }
 
   let staleness: PinStaleness | null = null;
