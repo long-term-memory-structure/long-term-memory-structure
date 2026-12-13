@@ -4318,13 +4318,14 @@ const UNSHARE = (() => {
   return r.status === 0 ? false : 'unshare --pid cannot run here';
 })();
 
-test('S368 A9: a source whose mtime lies past the range of a JavaScript Date is pinned like any other, with its mtime written in full, and the files after it in rel order are pinned too', async () => {
+test('S368 A9: a source whose mtime lies past the range of a JavaScript Date is pinned like any other, with its mtime written in full, and the files after it in rel order are pinned too', async (ctx) => {
   const t = tree();
   try {
     const far = `${P}/${SA}/tool-results/a-far-mtime.txt`;   // in rel order, before the base tree's tool result
     t.put(far, 'invented output with a far mtime\n');
-    utimesSync(t.src(far), 9e12, 9e12);
-    assert.equal(statSync(t.src(far), { bigint: true }).mtimeNs, 9_000_000_000_000_000_000_000n, 'precondition: the file system keeps that mtime');
+    // btrfs keeps such a time; GitHub's Linux and macOS machines clip it and its Windows ones refuse it: nothing to test there
+    try { utimesSync(t.src(far), 9e12, 9e12); } catch { ctx.skip('the file system here refuses that mtime'); return; }
+    if (statSync(t.src(far), { bigint: true }).mtimeNs !== 9_000_000_000_000_000_000_000n) { ctx.skip('the file system here does not keep that mtime'); return; }
     // the date, by another road than the library's: 9e12 s is 104,166,666 days and 57,600 s; 712 Gregorian cycles of
     // 400 years (146,097 days each) are taken off, the rest read by a Date, and the 284,800 years added back
     const rest = new Date(((104_166_666 - 712 * 146_097) * 86_400 + 57_600) * 1000);

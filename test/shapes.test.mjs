@@ -2173,7 +2173,7 @@ test('shapes (0.3.1, k18): run through LTMS_DIST, each report is checked against
     const env = { ...process.env, LTMS_DIST: join(tree, 'dist') };
     delete env.NODE_TEST_CONTEXT;   // a run of its own, reporting to its own stdout
     const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', `--test-name-pattern=${pattern}`, fileURLToPath(import.meta.url)], { encoding: 'utf8', cwd: root, env, maxBuffer: 64 << 20, timeout: 120000 });
-    const ran = names.filter((n) => r.stdout.includes(`ok 1 - ${n}`) || r.stdout.includes(`ok 2 - ${n}`));
+    const ran = names.filter((n) => r.stdout.split(/\r?\n/).some((l) => /^ok \d+ - /.test(l) && l.slice(l.indexOf(' - ') + 3) === n));   // Node 20 numbers the tests the pattern passes over too
     assert.deepEqual(ran, names, `the two tests ran:\n${r.stdout.slice(-3000)}`);
     assert.match(r.stdout, /^# pass 2$/m, `both pass, the reports checked against the copy's own vocabulary:\n${r.stdout.slice(0, 6000)}`);
     assert.match(r.stdout, /^# fail 0$/m);

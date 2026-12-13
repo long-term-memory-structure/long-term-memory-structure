@@ -16,6 +16,8 @@ import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, r
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+// A name that is not UTF-8 can be made on Linux only: APFS refuses the bytes, and NTFS names are UTF-16.
+const NO_RAW_NAMES = process.platform !== 'linux' && 'names that are not UTF-8 cannot be made here';
 // ltms runs below with the cache off (LTMS_CACHE unset), and any sieve in a directory of this file's own, removed at exit
 { const { mkdtempSync: m, rmSync: r } = await import('node:fs'); const { tmpdir: d } = await import('node:os'); const c = m((await import('node:path')).join(d(), 'ltms-test-cache-')); process.env.XDG_CACHE_HOME = c; delete process.env.LTMS_CACHE; process.on('exit', () => r(c, { recursive: true, force: true })); }
 
@@ -326,7 +328,7 @@ test('the walk: under a session\'s own directory, a directory that cannot be lis
   } finally { chmodSync(locked, 0o700); rm(dir); }
 });
 
-test('the walk: a name that is not UTF-8 in a session\'s own directory is counted there, not failed', () => {
+test('the walk: a name that is not UTF-8 in a session\'s own directory is counted there, not failed', { skip: NO_RAW_NAMES }, () => {
   const { dir, p } = project();
   try {
     const bad = Buffer.concat([Buffer.from(join(p, S1, 'subagents') + '/agent-'), Buffer.from([0xff, 0xfe]), Buffer.from('.jsonl')]);
@@ -477,7 +479,7 @@ test('the printed commands (next, and the no-path message\'s) run as printed in 
   } finally { rm(base); }
 });
 
-test('v2: names that differ only in bytes that are not UTF-8 count apart (links, agent transcripts), and a file reached through a linked argument counts once (counts by device and inode)', () => {
+test('v2: names that differ only in bytes that are not UTF-8 count apart (links, agent transcripts), and a file reached through a linked argument counts once (counts by device and inode)', { skip: NO_RAW_NAMES }, () => {
   const dir = tmp();
   try {
     const p = join(dir, 'proj'), sub = join(p, S1, 'subagents');
@@ -499,7 +501,7 @@ test('v2: names that differ only in bytes that are not UTF-8 count apart (links,
   } finally { rm(dir); }
 });
 
-test('v2: a link inside a session\'s own directory makes its agents unknown (null); a set-aside copy whose name is not UTF-8 is counted, not failed; a directory that cannot be read, reached twice, is reported and counted once', { skip: process.getuid?.() === 0 ? 'running as root' : false }, () => {
+test('v2: a link inside a session\'s own directory makes its agents unknown (null); a set-aside copy whose name is not UTF-8 is counted, not failed; a directory that cannot be read, reached twice, is reported and counted once', { skip: NO_RAW_NAMES || (process.getuid?.() === 0 ? 'running as root' : false) }, () => {
   const { dir, p } = project();
   const locked = join(dir, 'locked');
   try {

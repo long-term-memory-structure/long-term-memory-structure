@@ -20,6 +20,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
+// A name that is not UTF-8 can be made on Linux only: APFS refuses the bytes, and NTFS names are UTF-16.
+const NO_RAW_NAMES = process.platform !== 'linux' && 'names that are not UTF-8 cannot be made here';
 // ltms runs below with the cache off (LTMS_CACHE unset), and any sieve in a directory of this file's own, removed at exit
 { const { mkdtempSync: m, rmSync: r } = await import('node:fs'); const { tmpdir: d } = await import('node:os'); const c = m((await import('node:path')).join(d(), 'ltms-test-cache-')); process.env.XDG_CACHE_HOME = c; delete process.env.LTMS_CACHE; process.on('exit', () => r(c, { recursive: true, force: true })); }
 
@@ -1979,7 +1981,7 @@ test("command: under a walk, the warning line names up to four files with warnin
   } finally { rm(dir); }
 });
 
-test('command: a file under a walked directory whose name is not UTF-8 is reported as such, with its bytes, and counted failed [search 13]', () => {
+test('command: a file under a walked directory whose name is not UTF-8 is reported as such, with its bytes, and counted failed [search 13]', { skip: NO_RAW_NAMES }, () => {
   const dir = tmp();
   try {
     // caf, then e9 (Latin-1's e acute, not UTF-8); a, a backslash, b, then ff (never UTF-8); m, 01 and 7f (a control

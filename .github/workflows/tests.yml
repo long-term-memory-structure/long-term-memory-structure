@@ -30,4 +30,9 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm install --ignore-scripts --no-audit --no-fund
       - run: npm run build
+      # The tests compare paths with the real ones: macOS's own temporary folder stands behind a link, and Windows gives its name cut short (RUNNER~1).
       - run: npm test
+        env:
+          TMPDIR: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
