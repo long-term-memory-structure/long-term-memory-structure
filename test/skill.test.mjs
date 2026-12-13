@@ -164,6 +164,29 @@ test('SKILL.md: every command in its sh blocks runs as written, on a project fol
   } finally { rm(dir); }
 });
 
+test('SKILL.md: pinned copies stand where it says, under the pin directory by the project\'s own name, and index, skeleton and search read them there as they read the originals (S423)', () => {
+  const text = readFileSync(SKILL, 'utf8');
+  assert.match(text, /`index <pin directory>\/<project>`/);
+  const d = mkdtempSync(join(tmpdir(), 'ltms-skill-pin-'));
+  try {
+    const sid = '11111111-1111-4111-8111-111111111111', name = '-home-me-my-app';
+    const project = join(d, 'config', 'projects', name), pins = join(d, 'pins');
+    mkdirSync(project, { recursive: true });
+    writeFileSync(join(project, `${sid}.jsonl`), readFileSync(join(here, 'fixtures', 'demo.jsonl')));
+    const env = { ...process.env, CLAUDE_CONFIG_DIR: join(d, 'config') };
+    const run = (...args) => { const r = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env }); assert.equal(r.status, 0, r.stderr); return r.stdout; };
+    run('pin', join(d, 'config', 'projects'), '--to', pins);
+    /** A command's lines, without where they were read and how long it took. */
+    const read = (dir, ...args) => run(...args, dir).split('\n').filter(Boolean).map((l) => { const o = JSON.parse(l); delete o.path; delete o.ms; return o; });
+    for (const args of [['index'], ['search', 'the']]) {
+      const kept = read(join(pins, name), ...args);
+      assert.deepEqual(kept, read(project, ...args), args[0]);
+      assert.ok(kept.length > 1, `${args[0]}: nothing to compare`);
+    }
+    assert.equal(run('skeleton', join(pins, name, `${sid}.jsonl`)), run('skeleton', join(project, `${sid}.jsonl`)));
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
+
 test('SKILL.md\'s reader: for each kind of record, the type, the length of its text and a window of it, the text read here without the reader\'s code; the next window from where the last ended', () => {
   const { dir, path } = project();
   try {

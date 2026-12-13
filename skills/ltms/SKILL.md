@@ -33,6 +33,11 @@ that directory to `index` to list them), `firstPrompt`, `lastPrompt` and `lastRe
 The coverage line's `next` prints the next page. `--max 0` prints every session at once, but past about 90 lines the
 Bash tool keeps only a preview: follow `next` instead.
 
+A session older than about 30 days may be gone from there: Claude Code deletes transcripts by their age. Where the user
+keeps copies with `ltms pin`, each project has a folder of the same name under the pin directory, and every command here
+reads it the same way: `index <pin directory>/<project>`. That directory is the user's choice: look for `ltms pin` and
+its `--to` in the hooks of `~/.claude/settings.json`, or ask the user.
+
 ## 2. One session's turns
 
 ```sh
