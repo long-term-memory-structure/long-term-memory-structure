@@ -1969,6 +1969,27 @@ test('command: run from a directory that no longer exists: no path is a usage er
   } finally { rm(base, home); }
 });
 
+test("command: a current directory that is there, and whose path the system does not give (one longer than the call takes; macOS can refuse it to a terminal that may not read the folder), is not said to be gone: the message gives the code (a stubbed process.cwd)", { skip: WIN && 'Windows gives a program the path of its current directory, whatever it may read there' }, () => {
+  const dir = tmp(), home = tmp();
+  try {
+    const stub = join(dir, 'cwd.cjs');
+    writeFileSync(join(dir, 's.jsonl'), sessionWith([['zqvword', 'x']]));
+    writeFileSync(stub, "process.cwd = () => { throw Object.assign(new Error('EPERM: operation not permitted, uv_cwd'), { errno: -1, code: 'EPERM', syscall: 'uv_cwd' }); };\n");
+    const env = { ...process.env, ...homeEnv(home) };
+    delete env.CLAUDE_CONFIG_DIR;
+    const why = "he system does not give the current directory's path (EPERM), so";
+    for (const args of [['index', '.'], ['pin', 'a', '--to', 'b']]) {
+      const r = ltms(args, { node: ['-r', stub], cwd: dir, env });
+      assert.deepEqual([r.code, r.out, r.err], [2, '', `ltms ${args[0]}: t${why} a relative path cannot be read: go to another directory, or give absolute paths.\n`]);
+    }
+    for (const args of [['index'], ['search', 'zqvword']]) {
+      const r = ltms(args, { node: ['-r', stub], cwd: dir, env });
+      assert.deepEqual([r.code, r.out], [2, '']);
+      assert.ok(r.err.includes(`. T${why} its project folder cannot be named; `), r.err);
+    }
+  } finally { rm(dir, home); }
+});
+
 test('command: an internal error outside any one file is reported by its kind and its place in cli.js, never its message (exit 1) [search 12]', () => {
   const dir = tmp();
   try {

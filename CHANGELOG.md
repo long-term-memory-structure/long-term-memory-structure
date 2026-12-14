@@ -23,7 +23,8 @@ does not have; until now they had run on Linux only. What ltms prints on Linux a
   Windows `EISDIR`, "is a directory").
 - `ltms pin --help`: a lock whose pid another process has now counts as running, as the README says; the help said that such a lock is taken over, which it never was.
 - `ltms pin` with a relative path, and `ltms index` on a relative folder, in a directory that has been removed: they say that the current directory no longer exists, and what to do (exit 2). They
-  called it a bug in ltms.
+  called it a bug in ltms. Where the directory is there and the system does not give its path (one longer than the call takes; macOS can refuse it to a terminal that may not read the folder), they
+  say that, with the error's code; and so do `search` and `index` with no path, which called such a directory gone.
 - `ltms skeleton` and `ltms stats`: an internal error outside any one file is reported as the other commands report theirs, by its kind and its place, with where to report it. Node printed it, with
   its message and its stack (a Known limit of 0.3.1). And an error raised in `sieve-cache.js` is named there, not at the line of `cli.js` that called it.
 - `ltms --help`: what `search --cache` keeps under `~/.cache/ltms` is named where the help says what ltms writes; it named `pin` alone.

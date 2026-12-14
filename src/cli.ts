@@ -700,12 +700,20 @@ function internalError(e: unknown): string {
   return frame ? `${kind} at ${frame[1]}:${frame[2]}` : kind;
 }
 
-/** What a command says of an error outside any one file, and the status it exits with. A current directory that no longer
- *  exists, which Node says when a relative path is resolved (process.cwd(), its call uv_cwd), is the user's to mend; any
- *  other is a bug in ltms, named by its kind and its place, never by its message. `left`: what such a stop leaves. */
+/** Why the current directory has no path to go by, when process.cwd() throws: it no longer exists, or it does and the
+ *  system does not give its path (a Mac's terminal may not read every folder; a path can be longer than the call takes). */
+const noCwd = (e: unknown): { why: string; goTo: string } => {
+  const code = (e as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOENT' ? { why: 'the current directory no longer exists', goTo: 'a directory that exists' }
+    : { why: `the system does not give the current directory's path (${code ?? 'no code'})`, goTo: 'another directory' };
+};
+/** What a command says of an error outside any one file, and the status it exits with. A current directory without a path,
+ *  which Node says when a relative path is resolved (process.cwd(), its call uv_cwd), is the user's to mend; any other is a
+ *  bug in ltms, named by its kind and its place, never by its message. `left`: what such a stop leaves. */
 function stoppedBy(cmd: string, e: unknown, left = 'anything printed before it is incomplete'): number {
   if ((e as NodeJS.ErrnoException | null)?.syscall === 'uv_cwd') {
-    err(`ltms ${cmd}: the current directory no longer exists, so a relative path cannot be read: go to a directory that exists, or give absolute paths.`);
+    const { why, goTo } = noCwd(e);
+    err(`ltms ${cmd}: ${why}, so a relative path cannot be read: go to ${goTo}, or give absolute paths.`);
     return 2;
   }
   err(`ltms ${cmd}: stopped with an internal error (${internalError(e)}). This is ${A_BUG}; ${left}.`);
@@ -1030,10 +1038,10 @@ function projectsDir(): { base: string; raw: string; folderIn: (name: string) =>
 }
 /** The current directory's project folder, by Claude Code's rule: under <config>/projects, the directory's path with
  *  every UTF-16 unit outside A-Z, a-z and 0-9 written as '-'. A name longer than 200 characters is cut and given a
- *  hash, which is not computed here. Null when the current directory no longer exists (process.cwd() throws). */
-function projectFolder(): { folder: string; real: string; long: boolean } | null {
+ *  hash, which is not computed here. `why` alone when the current directory has no path to go by (noCwd). */
+function projectFolder(): { folder: string; real: string; long: boolean } | { why: string } {
   let cwd: string;
-  try { cwd = process.cwd(); } catch { return null; }
+  try { cwd = process.cwd(); } catch (e) { return { why: noCwd(e).why }; }
   const name = cwd.replace(/[^A-Za-z0-9]/g, '-'), { raw, folderIn } = projectsDir();
   return { folder: folderIn(name), real: join(raw, name), long: name.length > 200 };
 }
@@ -1050,7 +1058,7 @@ function noPathMessage(cmd: 'search' | 'index', query?: string): string {
   const words = query === undefined ? [] : [query];
   const run = `ltms ${cmd}${dashFor(words) || lead}${words.map((w) => ` ${queryWord(w)}`).join('')}`, ls = WIN ? `ls -l ${windowsPath(raw)}` : `ls${lead} ${base}`;   // on Windows -l: PowerShell's -LiteralPath
   const head = `ltms ${cmd}: no path given. Give the transcripts' folder or files${query === undefined ? '' : ' after the query'}`;
-  if (!p) return `${head}. The current directory no longer exists, so its project folder cannot be named; ${ls} lists the project folders: ${run} ${folderIn('<folder>')}`;
+  if ('why' in p) return `${head}. ${p.why[0].toUpperCase()}${p.why.slice(1)}, so its project folder cannot be named; ${ls} lists the project folders: ${run} ${folderIn('<folder>')}`;
   if (p.long) return `${head}. This directory's path is longer than 200 characters, so Claude Code cuts its folder's name and adds a hash: find the folder with ${ls}, then run ${run} ${folderIn('<folder>')}`;
   if (isDirectory(p.real)) return `${head}; this directory's project folder is ${p.folder}: ${run} ${p.folder}`;
   return `${head}. This directory's project folder would be ${p.folder}, which does not exist; ${ls} lists the project folders: ${run} ${folderIn('<folder>')}`;
@@ -1142,7 +1150,7 @@ function readSearchArgs(args: string[]): SearchSetup | number {
     return usage(`unknown option '${a}'. The options are ${SEARCH_OPTIONS}; ${WIN ? `put '--', in quotes, before a query that starts with '-', itself in quotes, and ${dashed('a path')}` : dashed('a query or a path')}.`);
   }
   if (!positional.length) {
-    const p = projectFolder(), folder = p && !p.long && isDirectory(p.real) ? p.folder : projectsDir().folderIn('<project>');
+    const p = projectFolder(), folder = !('why' in p) && !p.long && isDirectory(p.real) ? p.folder : projectsDir().folderIn('<project>');
     return usage(`no query given. The query comes first, as one quoted argument, then the transcripts' folder or files: ltms search${projectsDash()} 'compaction summary' ${folder}`);
   }
   const [query, ...given] = positional;
