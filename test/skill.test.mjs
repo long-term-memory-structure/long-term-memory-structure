@@ -229,10 +229,10 @@ test('SKILL.md\'s reader holds no double quote, which Windows PowerShell 5.1 tak
   const { dir, path } = project();
   try {
     const want = spawnSync(process.execPath, ['-e', program, path, '10', '0', '4000'], { encoding: 'utf8' }).stdout;
-    assert.match(want, /^\[user, \d+ characters, from 0\]\n/);
+    assert.match(want, /^\[user, \d+ characters, from 0\]\n[\x20-\x7e\n]+$/);   // ASCII: no code page of PowerShell's changes it
     // PowerShell 7 can be told to pass arguments as 5.1 does, and 5.1 knows no other way
     for (const shell of POWERSHELLS) for (const mode of ['Legacy', 'Standard']) {
-      const r = powershell(`$PSNativeCommandArgumentPassing = '${mode}'\n[Console]::OutputEncoding = [Text.Encoding]::UTF8\n${line.replace('<path> 186', `${forPowerShell(path)} 10`)}`, { shell });
+      const r = powershell(`$PSNativeCommandArgumentPassing = '${mode}'\n${line.replace('<path> 186', `${forPowerShell(path)} 10`)}`, { shell });
       assert.deepEqual([r.status, r.stdout.replaceAll('\r\n', '\n')], [0, want], `${shell}, ${mode}: ${r.stderr}`);
     }
   } finally { rm(dir); }

@@ -52,6 +52,13 @@ function typedInPowerShell(line, { shell, dir, env = process.env, ...opts }) {
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
 
+/** What a PowerShell reads in each of these forms of a word: its UTF-16 code units, printed as numbers, so that no
+ *  console's code page stands between the word and the test. */
+const readByPowerShell = (forms, shell) => {
+  const r = powershell(forms.map((form) => `[Console]::WriteLine(([int[]][char[]](${form})) -join ',')`).join('\n'), { shell });
+  return r.stdout.split(/\r?\n/).slice(0, forms.length).map((l) => String.fromCharCode(...l.split(',').filter(Boolean).map(Number)));
+};
+
 // ---- src/shell.ts --------------------------------------------------------------------------------------------------
 
 /** Words, each with the form a command for Windows gives it: single quotes; double quotes when it holds a single quote (or
@@ -77,9 +84,8 @@ test('shell.ts, a word quoted for Windows: one quoted word, its backslashes as t
   assert.deepEqual(WORDS.filter(([word]) => !readAlike(word)).map(([, form]) => form), WORDS.map(([, form]) => form).filter((form) => form.includes(`'${BS}''`)));
   if (!NO_SH) for (const [word, form] of WORDS) assert.equal(sh(`printf '%s|' ${form}`).stdout, `${word}|`, `sh reads ${form}`);
   if (!POWERSHELLS.length) t.diagnostic('no PowerShell here: the words are not read back by one');
-  for (const shell of POWERSHELLS) for (const [word, form] of WORDS.filter((w) => !w[1].includes(`'${BS}''`))) {
-    assert.equal(powershell(`[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Write((${form}))`, { shell }).stdout, word, `${shell} reads ${form}`);
-  }
+  const both = WORDS.filter(([, form]) => !form.includes(`'${BS}''`));
+  for (const shell of POWERSHELLS) assert.deepEqual(readByPowerShell(both.map(([, form]) => form), shell), both.map(([word]) => word), shell);
 });
 
 test('shell.ts, a word for PowerShell alone: between single quotes, each one in it twice, the typographic ones too, whatever else it holds; a path after -LiteralPath, from the current directory when it starts with a -; read back by a PowerShell where there is one', (t) => {
@@ -88,9 +94,7 @@ test('shell.ts, a word for PowerShell alone: between single quotes, each one in 
   assert.deepEqual(forms.find(([word]) => word === "O'Brien $HOME")[1], "'O''Brien $HOME'");
   assert.deepEqual([literalPath(`C:${BS}O'Brien${BS}x [1]`), literalPath('-x')], [`-LiteralPath 'C:${BS}O''Brien${BS}x [1]'`, `-LiteralPath '.${BS}-x'`]);
   if (!POWERSHELLS.length) t.diagnostic('no PowerShell here: the words are not read back by one');
-  for (const shell of POWERSHELLS) for (const [word, form] of forms) {
-    assert.equal(powershell(`[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Write((${form}))`, { shell }).stdout, word, `${shell} reads ${form}`);
-  }
+  for (const shell of POWERSHELLS) assert.deepEqual(readByPowerShell(forms.map(([, form]) => form), shell), forms.map(([word]) => word), shell);
 });
 
 test('shell.ts, a word quoted for Linux and macOS: every single quote and every backslash outside the quotes; read back by sh as the word it was', () => {
