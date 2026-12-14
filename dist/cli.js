@@ -14,8 +14,9 @@
 // skeleton and stats read only the files named on the command line; search reads the files named and the .jsonl files
 // under the directories named; index the same, but those in a session's own directory, set-aside copies and pin
 // directories, which it counts; shapes the same as search, and its vocabulary file; pin reads the files under the paths
-// it is given, and its pin directory; records reads only the one file named; skill reads its own SKILL.md. Writes only to stdout and stderr, except pin, which
-// writes only into its --to directory. No network, no telemetry.
+// it is given, and its pin directory; records reads only the one file named; skill reads its own SKILL.md. Writes only to
+// stdout and stderr, except pin, which writes only into its --to directory, and search --cache, which keeps its sieves in
+// the cache directory (sieve-cache.ts). No network, no telemetry.
 import { accessSync, closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -94,7 +95,9 @@ ltms reads only the files it is given (search, index and shapes: also the
 session's own directory, set-aside copies or pin directories; shapes: also
 its vocabulary file; pin: the files under the paths it is given; skill: its
 own SKILL.md and package.json), writes only to stdout and stderr, except pin,
-which writes only into its --to directory, and uses no network.
+which writes only into its --to directory, and search with --cache (or with
+LTMS_CACHE=1), which keeps its sieves under ~/.cache/ltms (under
+$XDG_CACHE_HOME/ltms when that is set), and uses no network.
 
 It follows each session's live path: the branch the session ended on, as the
 transcript's own last-prompt record names it (without one, the branch of the
