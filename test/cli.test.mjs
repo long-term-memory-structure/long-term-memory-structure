@@ -21,7 +21,7 @@ import { basename, dirname, join, sep } from 'node:path';
 import { freemem, tmpdir } from 'node:os';
 import { constants } from 'node:buffer';
 import { createRequire } from 'node:module';
-import { closeToReading, DASH, jsonlIn, NO_BYTE_NAMES, NO_CLOSING, NO_SH, permissionsOf, reopen, sh, WIN } from './platform.mjs';
+import { closeToReading, DASH, dashed, jsonlIn, NO_BYTE_NAMES, NO_CLOSING, NO_SH, permissionsOf, reopen, sh, WIN } from './platform.mjs';
 // ltms runs below with the cache off (LTMS_CACHE unset), and any sieve in a directory of this file's own, removed at exit
 { const { mkdtempSync: m, rmSync: r } = await import('node:fs'); const { tmpdir: d } = await import('node:os'); const c = m((await import('node:path')).join(d(), 'ltms-test-cache-')); process.env.XDG_CACHE_HOME = c; delete process.env.LTMS_CACHE; process.on('exit', () => r(c, { recursive: true, force: true })); }
 
@@ -759,7 +759,7 @@ test('usage errors: exit 2, nothing on stdout, the message names the input and t
     { args: ['skelton', DEMO], message: /unknown command 'skelton'\. The commands are index, skeleton, stats, search, pin, skill, shapes and records/ },
     { args: ['--frobnicate'], message: /unknown option '--frobnicate'\. The options are --help and --version/ },
     { args: ['stats'], message: /ltms stats: no input files\. Pass one or more transcripts, e\.g\. ltms stats ~\/\.claude/ },
-    { args: ['stats', '--summary', DEMO], message: /ltms stats: unknown option '--summary'.*put -- before a file name/ },
+    { args: ['stats', '--summary', DEMO], message: new RegExp(`^ltms stats: unknown option '--summary'\\. stats takes file names only; ${dashed('a file name')}\\.\n$`) },
     { args: ['skeleton', '-'], message: /reading from standard input \('-'\) is not supported/ },
   ];
   for (const { args, message } of cases) {

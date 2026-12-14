@@ -20,7 +20,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { basename, dirname, join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
-import { closeToReading, DASH, homeEnv, NO_BYTE_NAMES, NO_CLOSING, NO_FIFOS, NO_LINKS, NO_SH, permissionsOf, quotedWord, reopen, sh as inSh, shellWord as sh, WIN } from './platform.mjs';
+import { closeToReading, DASH, dashed, homeEnv, NO_BYTE_NAMES, NO_CLOSING, NO_FIFOS, NO_LINKS, NO_SH, permissionsOf, quotedWord, reopen, sh as inSh, shellWord as sh, WIN } from './platform.mjs';
 // ltms runs below with the cache off (LTMS_CACHE unset), and any sieve in a directory of this file's own, removed at exit
 { const { mkdtempSync: m, rmSync: r } = await import('node:fs'); const { tmpdir: d } = await import('node:os'); const c = m((await import('node:path')).join(d(), 'ltms-test-cache-')); process.env.XDG_CACHE_HOME = c; delete process.env.LTMS_CACHE; process.on('exit', () => r(c, { recursive: true, force: true })); }
 
@@ -828,6 +828,8 @@ const inProjects = (config, name) => (WIN ? quotedWord(join(config, 'projects', 
  *  Windows written out, since Git Bash's ~ can be another directory than Node's home. And the command that lists it. */
 const inHomeProjects = (home, name) => (WIN ? inProjects(join(home, '.claude'), name) : `~/.claude/projects/${name}`);
 const lsHomeProjects = (home) => (WIN ? `ls -l ${quotedWord(join(home, '.claude', 'projects'))}` : 'ls ~/.claude/projects');
+/** What search's message on an unknown option advises, for its query and for a path. */
+const DASHED_QUERY = WIN ? `put '--', in quotes, before a query that starts with '-', itself in quotes, and ${dashed('a path')}` : dashed('a query or a path');
 /** --kind as a command holds it for several kinds: one list; on Windows the option once for each kind (PowerShell reads a
  *  comma as a list of its own). */
 const kindsOf = (...kinds) => (WIN ? kinds.map((k) => `--kind ${k}`).join(' ') : `--kind ${kinds.join(',')}`);
@@ -1031,7 +1033,7 @@ test('command: usage errors exit 2 with nothing on stdout, each one echoing the 
       [['--count=yes', W, dir], "ltms search: --count takes no value; '--count=yes' gives it one."],
       [['--substring=1', W, dir], "ltms search: --substring takes no value; '--substring=1' gives it one."],
       [['--oldest=yes', W, dir], "ltms search: --oldest takes no value; '--oldest=yes' gives it one."],
-      [['--frobnicate', W, dir], "ltms search: unknown option '--frobnicate'. The options are --kind <list>, --substring, --max <n>, --skip <n>, --count, --oldest, --cache and --no-cache; put -- before a query or a path that starts with '-'."],
+      [['--frobnicate', W, dir], `ltms search: unknown option '--frobnicate'. The options are --kind <list>, --substring, --max <n>, --skip <n>, --count, --oldest, --cache and --no-cache; ${DASHED_QUERY}.`],
       [['-', dir], "ltms search: reading from standard input ('-') is not supported. Give the transcripts' folder or files after the query, e.g. ltms search 'compaction summary' ~/.claude/projects/<project>"],
       [['--', '...', dir], `ltms search: the query '...' has no word to search: it has no letter or digit. Give words, e.g. ltms search 'compaction summary' ${sh(dir)}`],
       [['--', '-> ...', dir], `ltms search: the query '-> ...' has no word to search: none of its terms has a letter or digit. Give words, e.g. ltms search 'compaction summary' ${sh(dir)}`],
@@ -2147,7 +2149,7 @@ test('command: --skip passes over the first matching turns; shown.skipped counts
       [['--skip'], 'ltms search: --skip needs a number after it: the matching turns to pass over before printing.'],
       [['--skip', '-1', W, dir], "ltms search: --skip takes a whole number of matching turns to pass over before printing, from 0 to 9007199254740991; '-1' is not one."],
       [['--skip=x', W, dir], "ltms search: --skip takes a whole number of matching turns to pass over before printing, from 0 to 9007199254740991; 'x' is not one."],
-      [['--frobnicate', W, dir], "ltms search: unknown option '--frobnicate'. The options are --kind <list>, --substring, --max <n>, --skip <n>, --count, --oldest, --cache and --no-cache; put -- before a query or a path that starts with '-'."],
+      [['--frobnicate', W, dir], `ltms search: unknown option '--frobnicate'. The options are --kind <list>, --substring, --max <n>, --skip <n>, --count, --oldest, --cache and --no-cache; ${DASHED_QUERY}.`],
     ]) assert.deepEqual([ltms(['search', ...args]).code, ltms(['search', ...args]).err], [2, message + '\n'], args.join(' '));
   } finally { rm(dir); }
 });

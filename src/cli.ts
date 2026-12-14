@@ -64,16 +64,27 @@ const A_BUG = `a bug in ltms (report it at ${ISSUES}; an issue there is public)`
 
 /** Whether ltms runs on Windows: the commands its messages give are then for Git Bash and PowerShell (shell.ts). */
 const WIN = process.platform === 'win32';
-/** What every help ends with on Windows: what ltms reads itself there (shell.ts's givenPaths), and whose the other
- *  commands it names are. */
+/** What every help ends with on Windows: what ltms reads itself there (shell.ts's givenPaths), whose the other commands it
+ *  names are, and what each shell there does to a command before ltms sees it, or to what ltms prints. */
 const ON_WINDOWS = `
 On Windows: a ~ that starts a path is your home directory, and a * or ? in a
 path's last part stands for the names it matches: ltms reads both itself, since
 most shells there leave them to the program. The commands above that are not
-ltms's, node's or npx's (sed, cut, head, wc, mkdir, mv) are Git Bash's. Windows
-PowerShell 5.1 drops the double quotes inside an argument, and writes UTF-16
-where > is given: use Git Bash there, or PowerShell 7.4 or later.
+ltms's, node's or npx's (sed, cut, head, wc, mkdir, mv) are Git Bash's. The
+commands ltms prints are for Git Bash and PowerShell: cmd.exe reads no single
+quotes (write " for ' there).
+
+Git Bash can turn a word that holds a / into a Windows path, in quotes too:
+start such a query with a space, as in ltms search ' /compact' <path>.
+PowerShell keeps a bare -- for itself: write '--' there. Windows PowerShell 5.1
+drops the double quotes inside an argument; 7.3 and later keep them. What
+PowerShell saves with > from ltms, a script there, has CR LF line ends (in 5.1
+it is UTF-16 too), which ltms shapes --check refuses: save with Git Bash.
 `;
+/** What to do with a word that starts with '-' and is no option, in the messages on an unknown one. On Windows a -- typed
+ *  as it is does not reach ltms from PowerShell, and a name after it that holds a dot arrives as two words: a path is
+ *  written from the current directory, which every shell hands on whole. */
+const dashed = (what: string): string => (WIN ? `write ${what} that starts with '-' as ./-<name>` : `put -- before ${what} that starts with '-'`);
 /** A command's help, with that paragraph on Windows. */
 const help = (text: string): string => (WIN ? text + ON_WINDOWS : text);
 
@@ -967,13 +978,17 @@ interface SearchSetup {
 const quoted = (s: string): string => quotedWord(s);
 const shellWord = (s: string): string => wordOf(s);
 const dashFor = (words: string[]): string => dashAmong(words);
+/** The query as a word of a printed command. Git Bash hands a program a word in which it reads a POSIX path as a Windows
+ *  one, in quotes too ('/compact' as <Git's folder>/compact), and the search would find nothing: on Windows a query that
+ *  holds a / gets a space first, which changes none of its terms and which Git Bash leaves alone. */
+const queryWord = (query: string): string => quoted(WIN && query.includes('/') && !query.startsWith(' ') ? ` ${query}` : query);
 /** The search command for these settings, with `extra` options, the query quoted, and the paths given (or `paths`). */
 function searchCommand(s: SearchSetup, extra: string, paths: string[] = s.given): string {
   const searched = SEARCH_KINDS.filter((k) => s.kinds.has(k));
   // on Windows --kind once for each kind: PowerShell reads a comma as a list, and hands it to ltms as one word with blanks
   const kinds = !s.kindsGiven ? '' : searched.length === SEARCH_KINDS.length ? ' --kind all' : WIN ? searched.map((k) => ` --kind ${k}`).join('') : ` --kind ${searched.join(',')}`;
   const dash = dashFor([s.query, ...paths]);
-  return `ltms search${s.substring ? ' --substring' : ''}${kinds}${s.oldest ? ' --oldest' : ''}${extra}${dash} ${quoted(s.query)} ${paths.map(shellWord).join(' ')}`.trimEnd();
+  return `ltms search${s.substring ? ' --substring' : ''}${kinds}${s.oldest ? ' --oldest' : ''}${extra}${dash} ${queryWord(s.query)} ${paths.map(shellWord).join(' ')}`.trimEnd();
 }
 
 /** "a", "a and b", "a, b and c". */
@@ -1008,7 +1023,7 @@ const projectsDash = (): string => dashFor([projectsDir().raw]);
 function noPathMessage(cmd: 'search' | 'index', query?: string): string {
   const p = projectFolder(), { base, raw, folderIn } = projectsDir(), lead = projectsDash();
   const words = query === undefined ? [] : [query];
-  const run = `ltms ${cmd}${dashFor(words) || lead}${words.map((w) => ` ${quoted(w)}`).join('')}`, ls = WIN ? `ls -l ${windowsPath(raw)}` : `ls${lead} ${base}`;   // on Windows -l: PowerShell's -LiteralPath
+  const run = `ltms ${cmd}${dashFor(words) || lead}${words.map((w) => ` ${queryWord(w)}`).join('')}`, ls = WIN ? `ls -l ${windowsPath(raw)}` : `ls${lead} ${base}`;   // on Windows -l: PowerShell's -LiteralPath
   const head = `ltms ${cmd}: no path given. Give the transcripts' folder or files${query === undefined ? '' : ' after the query'}`;
   if (!p) return `${head}. The current directory no longer exists, so its project folder cannot be named; ${ls} lists the project folders: ${run} ${folderIn('<folder>')}`;
   if (p.long) return `${head}. This directory's path is longer than 200 characters, so Claude Code cuts its folder's name and adds a hash: find the folder with ${ls}, then run ${run} ${folderIn('<folder>')}`;
@@ -1038,7 +1053,7 @@ function misorder(query: string, paths: string[]): string | null {
   const given = `Read as the query: '${query}'${!queryIsPath ? '' : missing(query) ? ', which names an existing path' : ', which is an existing path'}; as paths: ${paths.length ? paths.map((p) => `'${p}'${words.includes(p) ? ' (no such file or directory)' : ''}`).join(', ') : 'none'}.`;
   const intended = [...(queryIsPath ? [] : [query]), ...words];
   const rest = [...(queryIsPath ? [query] : []), ...paths.filter((p) => !words.includes(p))];
-  const example = `ltms search${dashFor([intended.join(' '), ...rest])} ${intended.length ? quoted(intended.join(' ')) : "'<query>'"} ${rest.length ? rest.map(shellWord).join(' ') : '<path>...'}`;
+  const example = `ltms search${dashFor([intended.join(' '), ...rest])} ${intended.length ? queryWord(intended.join(' ')) : "'<query>'"} ${rest.length ? rest.map(shellWord).join(' ') : '<path>...'}`;
   return `ltms search: the query comes first, as one quoted argument, then the paths. ${given} ${intended.length ? `If the query is '${intended.join(' ')}'` : 'For example'}: ${example}`;
 }
 
@@ -1099,7 +1114,7 @@ function readSearchArgs(args: string[]): SearchSetup | number {
       continue;
     }
     if (name === '--substring' || name === '--count' || name === '--oldest' || name === '--cache' || name === '--no-cache') return usage(`${name} takes no value; '${a}' gives it one.`);
-    return usage(`unknown option '${a}'. The options are ${SEARCH_OPTIONS}; put -- before a query or a path that starts with '-'.`);
+    return usage(`unknown option '${a}'. The options are ${SEARCH_OPTIONS}; ${WIN ? `put '--', in quotes, before a query that starts with '-', itself in quotes, and ${dashed('a path')}` : dashed('a query or a path')}.`);
   }
   if (!positional.length) {
     const p = projectFolder(), folder = p && !p.long && isDirectory(p.real) ? p.folder : projectsDir().folderIn('<project>');
@@ -1706,7 +1721,7 @@ function readIndexArgs(args: string[]): IndexSetup | number {
     }
     if (a === '--oldest') { oldest = true; continue; }
     if (name === '--oldest') return usage(`--oldest takes no value; '${a}' gives it one.`);
-    return usage(`unknown option '${a}'. The options are --max <n>, --skip <n> and --oldest; put -- before a path that starts with '-'.`);
+    return usage(`unknown option '${a}'. The options are --max <n>, --skip <n> and --oldest; ${dashed('a path')}.`);
   }
   if (!paths.length) { err(noPathMessage('index')); return 2; }
   return { paths: givenPaths(paths), given: paths, max, skip, oldest };
@@ -2049,7 +2064,7 @@ function readPinArgs(argv: string[]): PinArgsRead {
     if (x === '--rehash') { a.rehash = true; continue; }
     const eq = x.indexOf('=');
     const name = (eq < 0 ? x : x.slice(0, eq)) as PinValueOption;
-    if (!PIN_VALUE_OPTIONS.includes(name)) return usage(`unknown option '${x}'. The options are ${PIN_OPTIONS}; put -- before a path that starts with '-'.`);
+    if (!PIN_VALUE_OPTIONS.includes(name)) return usage(`unknown option '${x}'. The options are ${PIN_OPTIONS}; ${dashed('a path')}.`);
     let value: string;
     if (eq >= 0) value = x.slice(eq + 1);
     else {
@@ -2569,7 +2584,7 @@ function readShapesArgs(args: string[]): ShapesArgs | number {
     if (x === '--version' || x === '-v') return printVersion();
     const eq = x.indexOf('='), name = eq < 0 ? x : x.slice(0, eq);
     if (name === '--unlisted') { if (eq >= 0) return usage(`--unlisted takes no value; '${x}' gives it one.`); a.unlisted = true; continue; }
-    if (!Object.hasOwn(SHAPES_VALUES, name)) return usage(`unknown option '${x}'. The options are ${SHAPES_OPTIONS}; put -- before a path that starts with '-'.`);
+    if (!Object.hasOwn(SHAPES_VALUES, name)) return usage(`unknown option '${x}'. The options are ${SHAPES_OPTIONS}; ${dashed('a path')}.`);
     let v: string;
     if (eq >= 0) v = x.slice(eq + 1);
     else if (i + 1 < args.length) v = args[++i];
@@ -3003,7 +3018,7 @@ function recordsRun(args: string[]): number {
     if (!ended && (a === '--help' || a === '-h')) { out(RECORDS_HELP); return 0; }
     if (!ended && (a === '--version' || a === '-v')) return printVersion();
     if (!ended && a === '-') { err(`ltms records: reading from standard input ('-') is not supported. Give the transcript's path, e.g. ltms records ~/.claude/projects/<project>/<session>.jsonl > session.records.jsonl`); return 2; }
-    if (!ended && a.startsWith('-')) { err(`ltms records: unknown option '${escapeControls(a)}'. The options are --help and --version; put -- before a path that starts with '-'.`); return 2; }
+    if (!ended && a.startsWith('-')) { err(`ltms records: unknown option '${escapeControls(a)}'. The options are --help and --version; ${dashed('a path')}.`); return 2; }
     given.push(a);
   }
   const paths = givenPaths(given);
@@ -3083,7 +3098,7 @@ function filesRun(cmd: 'skeleton' | 'stats', args: string[]): number {
     if (!optionsEnded && (a === '--help' || a === '-h')) { out(HELP); return 0; }
     if (!optionsEnded && (a === '--version' || a === '-v')) return printVersion();
     if (!optionsEnded && a === '-') { err(`ltms ${cmd}: reading from standard input ('-') is not supported. Pass the transcript's path, e.g. ltms ${cmd} ~/.claude/projects/<project>/<session>.jsonl`); return 2; }
-    if (!optionsEnded && a.startsWith('-')) { err(`ltms ${cmd}: unknown option '${a}'. ${cmd} takes file names only; put -- before a file name that starts with '-'.`); return 2; }
+    if (!optionsEnded && a.startsWith('-')) { err(`ltms ${cmd}: unknown option '${a}'. ${cmd} takes file names only; ${dashed('a file name')}.`); return 2; }
     given.push(a);
   }
   if (!given.length) { err(`ltms ${cmd}: no input files. Pass one or more transcripts, e.g. ltms ${cmd} ~/.claude/projects/<project>/<session>.jsonl`); return 2; }

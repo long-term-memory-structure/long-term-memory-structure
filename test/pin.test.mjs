@@ -21,7 +21,7 @@ import { createServer } from 'node:net';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { hostname, tmpdir } from 'node:os';
-import { accessTo, closeToReading, closeToWriting, endedBy, firstLineOf, forPowerShell, giveItself, homeEnv, IDLE, lineOf, NO_CLOSING, NO_FIFOS, NO_LINKS, NO_MODES, NO_RENAME_OVER_OPEN, NO_SH, NOT_ALLOWED,
+import { accessTo, closeToReading, closeToWriting, dashed, endedBy, firstLineOf, forPowerShell, giveItself, homeEnv, IDLE, lineOf, NO_CLOSING, NO_FIFOS, NO_LINKS, NO_MODES, NO_RENAME_OVER_OPEN, NO_SH, NOT_ALLOWED,
   otherNamesOf, permissionsOf, quotedWord as shQuoted, reopen, reopenUnder, sh, slashed, WIN } from './platform.mjs';
 // ltms runs below with the cache off (LTMS_CACHE unset), and any sieve in a directory of this file's own, removed at exit
 { const { mkdtempSync: m, rmSync: r } = await import('node:fs'); const { tmpdir: d } = await import('node:os'); const c = m((await import('node:path')).join(d(), 'ltms-test-cache-')); process.env.XDG_CACHE_HOME = c; delete process.env.LTMS_CACHE; process.on('exit', () => r(c, { recursive: true, force: true })); }
@@ -1622,7 +1622,7 @@ test("ltms pin, the option forms: --to=<dir>, options before and after the paths
     assert.deepEqual(filesUnder(t.to), ['PINS.log', `${Q}/${SB}.jsonl`].sort());
     const bare = ltms(t, ['pin', Q, '--to', t.to], { cwd: t.root });
     assert.deepEqual([bare.code, bare.out], [2, '']);
-    assert.match(bare.err, new RegExp(`^ltms pin: unknown option '${escapeRe(Q)}'\\. .*; put -- before a path that starts with '-'\\.\\n$`));
+    assert.match(bare.err, new RegExp(`^ltms pin: unknown option '${escapeRe(Q)}'\\. .*; ${dashed('a path')}\\.\\n$`));
     const alt = join(t.tmp, 'alt-root'), altTo = join(t.tmp, 'alt-pins');
     mkdirSync(join(alt, 'proj'), { recursive: true });
     writeFileSync(join(alt, 'proj', `${SA}.jsonl`), L1);
@@ -1672,7 +1672,7 @@ test('ltms pin, usage errors: exit 2, nothing on stdout, nothing written, and th
       [['pin', t.root, '--to', 'a', '--to', 'b'], /^ltms pin: --to is given twice \('a' and 'b'\): give it once\.\n$/],
       [['pin', t.root, '--to', t.to, '--root', 'x', '--root=y'], /^ltms pin: --root is given twice \('x' and 'y'\): give it once\.\n$/],
       [['pin', '--check', 'x', '--check', 'y'], /^ltms pin: --check is given twice \('x' and 'y'\): give it once\.\n$/],
-      [['pin', t.root, '--to', t.to, '--frobnicate'], /^ltms pin: unknown option '--frobnicate'\. The options are --to, --root, --from-hook, --check, --list, --rehash, --help and --version; put -- before a path that starts with '-'\.\n$/],
+      [['pin', t.root, '--to', t.to, '--frobnicate'], new RegExp(`^ltms pin: unknown option '--frobnicate'\\. The options are --to, --root, --from-hook, --check, --list, --rehash, --help and --version; ${dashed('a path')}\\.\n$`)],
       [['pin', t.root, '--to', t.to, '--list=yes'], /^ltms pin: unknown option '--list=yes'\./],
       [['pin', '-', '--to', t.to], /^ltms pin: '-' is not a path: pin reads no file from standard input \(a hook's JSON comes in with --from-hook\)\.\n$/],
       [['pin', '--check', t.to, t.root], new RegExp(`^ltms pin: --check reads a pin and takes only --root besides it, and '${root}' was given too\\. To check: ltms pin --check '${to}'\\n$`)],

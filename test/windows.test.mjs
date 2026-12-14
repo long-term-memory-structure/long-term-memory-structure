@@ -152,6 +152,24 @@ test('shell.ts, a * or ? in a path\'s last part: on Windows the names it matches
 
 // ---- the commands ----------------------------------------------------------------------------------------------------
 
+/** The end of every help on Windows, as its readers were told it must be (the review of the Windows change): what ltms reads
+ *  itself, whose the commands are, and what Git Bash, PowerShell and cmd.exe do to one. */
+const PARAGRAPH = `
+On Windows: a ~ that starts a path is your home directory, and a * or ? in a
+path's last part stands for the names it matches: ltms reads both itself, since
+most shells there leave them to the program. The commands above that are not
+ltms's, node's or npx's (sed, cut, head, wc, mkdir, mv) are Git Bash's. The
+commands ltms prints are for Git Bash and PowerShell: cmd.exe reads no single
+quotes (write " for ' there).
+
+Git Bash can turn a word that holds a / into a Windows path, in quotes too:
+start such a query with a space, as in ltms search ' /compact' <path>.
+PowerShell keeps a bare -- for itself: write '--' there. Windows PowerShell 5.1
+drops the double quotes inside an argument; 7.3 and later keep them. What
+PowerShell saves with > from ltms, a script there, has CR LF line ends (in 5.1
+it is UTF-16 too), which ltms shapes --check refuses: save with Git Bash.
+`;
+
 test('every --help on Windows ends with what differs there (a ~, a * or ?, whose the other commands are), in at most 80 columns; pin\'s says what holds there of modes and signals; elsewhere none names it', () => {
   const dir = tmp();
   try {
@@ -159,7 +177,7 @@ test('every --help on Windows ends with what differs there (a ~, a * or ?, whose
       const there = asWindows([...c, '--help'], { dir }), what = ['ltms', ...c].join(' ');
       assert.equal(there.code, 0, what);
       const last = there.out.slice(there.out.lastIndexOf('\nOn Windows: '));
-      assert.match(last, /^\nOn Windows: a ~ that starts a path is your home directory, and a \* or \? in a\npath's last part stands for the names it matches: ltms reads both itself[^]*\.\n$/, what);
+      assert.equal(last, PARAGRAPH, what);
       assert.deepEqual(last.split('\n').filter((l) => l.length > 80), [], what);
       if (!WIN) assert.ok(!spawnSync(process.execPath, [CLI, ...c, '--help'], { encoding: 'utf8' }).stdout.includes('On Windows:'), what);
     }
@@ -318,6 +336,49 @@ test('on Windows --kind takes a list as PowerShell hands it on (input,reply type
       assert.equal(r.code, 0, `${shell}, ${line}: ${r.err}`);
       assert.deepEqual(first(r).kinds, ['input', 'reply'], `${shell}, ${line}`);
     }
+  } finally { rm(dir); }
+});
+
+test("the advice on a word that starts with '-', on Windows: a path from the current directory (./-name), since a bare -- typed in PowerShell does not reach ltms, and a name after it that holds a dot arrives as two words; a query after '--', both in quotes; what it advises runs, in PowerShell too where there is one", (t) => {
+  const dir = tmp();
+  try {
+    const path = "write a path that starts with '-' as ./-<name>.", file = "write a file name that starts with '-' as ./-<name>.", query = `put '--', in quotes, before a query that starts with '-', itself in quotes, and ${path}`;
+    for (const [c, advice] of [['search', query], ['index', path], ['pin', path], ['shapes', path], ['records', path], ['skeleton', file], ['stats', file]]) {
+      const r = asWindows([c, '-zq-dash.jsonl'], { dir });
+      assert.equal(r.code, 2);
+      assert.ok(r.err.startsWith(`ltms ${c}: unknown option '-zq-dash.jsonl'. `) && r.err.endsWith(` ${advice}\n`), r.err);
+    }
+    writeFileSync(join(dir, '-zq-dash.jsonl'), LINE('-zqvword'));
+    const lines = ['ltms index ./-zq-dash.jsonl', 'ltms stats ./-zq-dash.jsonl', "ltms search '--' '-zqvword' ./-zq-dash.jsonl"];
+    for (const args of [['index', './-zq-dash.jsonl'], ['stats', './-zq-dash.jsonl'], ['search', '--', '-zqvword', './-zq-dash.jsonl']]) assert.equal(asWindows(args, { dir, cwd: dir }).code, 0, args.join(' '));
+    if (!POWERSHELLS.length) t.diagnostic('no PowerShell here: the advice is not typed in one');
+    for (const shell of POWERSHELLS) for (const line of lines) { const r = typedInPowerShell(line, { shell, dir, cwd: dir }); assert.equal(r.code, 0, `${shell}, ${line}: ${r.err}`); }
+  } finally { rm(dir); }
+});
+
+test("on Windows a query that holds a / stands in a printed command with a space first, once, since Git Bash hands '/compact' on as <its folder>/compact, in quotes too; elsewhere it stands as it was given", (t) => {
+  const dir = tmp();
+  try {
+    const p = join(dir, 'p'), q = (w) => quoted(w, 'win32');
+    mkdirSync(p);
+    for (const i of [1, 2]) writeFileSync(join(p, `${i}aaaaaaa.jsonl`), LINE(`please run /compact now, ${i}`));
+    const next = (r) => JSON.parse(r.out.split('\n')[0]).next;
+    for (const query of ['/compact', ' /compact', '"/compact"', 'run /compact', '--out=/compact']) {
+      const given = query.startsWith('-') ? ['--', query] : [query], r = asWindows(['search', '--count', ...given, p], { dir });
+      assert.equal(next(r) ?? r.err, query.startsWith('-') ? r.err : `ltms search --skip 0 --max 20 ${q(query.startsWith(' ') ? query : ` ${query}`)} ${shellWord(p, 'win32')}`, query);
+    }
+    const none = asWindows(['search', '--', '--out=/zqv', p], { dir });
+    assert.ok(none.err.endsWith(`: ltms search --substring '--' ${q(' --out=/zqv')} ${shellWord(p, 'win32')}\n`), none.err);
+    assert.ok(asWindows(['search', '/compact', 'now', p], { dir }).err.endsWith(`: ltms search ${q(' /compact now')} ${shellWord(p, 'win32')}\n`));
+    const noPath = asWindows(['search', '/compact'], { dir, cwd: dir });
+    assert.ok(noPath.err.includes(` lists the project folders: ltms search ${q(' /compact')} `), noPath.err);
+    if (!WIN) assert.equal(next({ out: spawnSync(process.execPath, [CLI, 'search', '--count', '/compact', p], { encoding: 'utf8' }).stdout }), `ltms search --skip 0 --max 20 '/compact' ${shellWord(p)}`);
+    if (!WIN || NO_SH) { t.diagnostic('not Git Bash: the command is not run in it'); return; }
+    // the command as printed, in Git Bash: the two turns that hold the word, which the query as it was typed does not find
+    const run = (line) => sh(`ltms() { "$LTMS_TEST_NODE" "$LTMS_TEST_CLI" "$@"; }; ${line}`, { env: { ...process.env, LTMS_TEST_NODE: process.execPath, LTMS_TEST_CLI: CLI } });
+    const printed = next(asWindows(['search', '--max', '1', '/compact', p], { dir })).replace('--skip 1', '--skip 0');
+    assert.equal(JSON.parse(run(printed).stdout.split('\n')[0]).hits.turns, 2, printed);
+    assert.equal(JSON.parse(run(`ltms search '/compact' ${shellWord(p, 'win32')}`).stdout.split('\n')[0]).hits.turns, 0, 'Git Bash hands a / on as it is: the space is not needed any more');
   } finally { rm(dir); }
 });
 

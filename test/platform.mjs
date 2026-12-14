@@ -34,6 +34,9 @@ export const shellWord = (s) => {
 };
 /** The -- before a word that starts with '-', as a command ltms prints writes it. */
 export const DASH = WIN ? "'--'" : '--';
+/** What a message on an unknown option advises for a word that starts with '-': the -- before it; on Windows, where a bare
+ *  -- does not reach ltms from PowerShell, a path from the current directory. */
+export const dashed = (what) => (WIN ? `write ${what} that starts with '-' as ./-<name>` : `put -- before ${what} that starts with '-'`);
 /** A path as a command that is not ltms takes it on Windows: one that starts with '-' from the current directory. */
 const outside = (p) => quotedWord(p.startsWith('-') ? `.\\${p}` : p);
 /** The .jsonl files of a directory, as one word of a command ltms prints: the shell's own pattern, outside the quotes;
