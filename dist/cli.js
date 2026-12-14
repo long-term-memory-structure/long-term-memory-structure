@@ -778,7 +778,7 @@ function internalError(e) {
     const kind = LABEL.test(e.name) ? e.name : 'Error';
     const head = e.message ? `${e.name}: ${e.message}` : e.name;
     const stack = typeof e.stack === 'string' && e.stack.startsWith(head) ? e.stack.slice(head.length) : '';
-    const frame = stack.split('\n').map((l) => /^\s+at .*?([^()\s/\\]+\.js):(\d+):\d+\)?$/.exec(l)).find((m) => m !== null && /^(?:cli|parser|pin|records|search|session|shapes)\.js$/.test(m[1]));
+    const frame = stack.split('\n').map((l) => /^\s+at .*?([^()\s/\\]+\.js):(\d+):\d+\)?$/.exec(l)).find((m) => m !== null && /^(?:cli|parser|pin|records|search|session|shapes|shell|sieve-cache)\.js$/.test(m[1]));
     return frame ? `${kind} at ${frame[1]}:${frame[2]}` : kind;
 }
 /** Two paths that name one place (on Windows without case, as the disk reads them). */
@@ -3655,9 +3655,22 @@ function main(argv) {
             err(`ltms: unknown command '${cmd}'. The commands are index, skeleton, stats, search, pin, skill, shapes and records.\n\n${USAGE}`);
         return 2;
     }
+    return filesMain(cmd, argv.slice(1));
+}
+/** skeleton and stats, with an internal error outside any one file reported by its kind and its place, never its message. */
+function filesMain(cmd, args) {
+    try {
+        return filesRun(cmd, args);
+    }
+    catch (e) {
+        err(`ltms ${cmd}: stopped with an internal error (${internalError(e)}). This is ${A_BUG}; anything printed before it is incomplete.`);
+        return 1;
+    }
+}
+function filesRun(cmd, args) {
     const given = [];
     let optionsEnded = false;
-    for (const a of argv.slice(1)) {
+    for (const a of args) {
         if (!optionsEnded && a === '--') {
             optionsEnded = true;
             continue;

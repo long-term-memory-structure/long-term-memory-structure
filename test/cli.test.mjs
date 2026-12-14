@@ -14,7 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, cpSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { basename, dirname, join, sep } from 'node:path';
@@ -852,6 +852,33 @@ test('the package: a shebang, no runtime dependencies, nothing imported but node
   }
 });
 
+test('an internal error names its place in whichever module of ltms it was raised, by every command that reaches it (an error planted in a copy of dist/)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ltms-test-'));
+  try {
+    // what is planted throws at the top of a function, its message a word that no output may hold
+    for (const [module, fn, commands] of [
+      ['shell', 'export function givenPaths(', [['search', 'word', DEMO], ['index', DEMO], ['skeleton', DEMO], ['stats', DEMO], ['shapes', DEMO], ['records', DEMO], ['pin', DEMO, '--to', join(dir, 'pins')]]],
+      ['sieve-cache', 'export function openSieveCache(', [['search', 'word', DEMO, '--cache']]],
+    ]) {
+      const copy = join(dir, module);
+      cpSync(dirname(CLI), join(copy, 'dist'), { recursive: true });
+      cpSync(join(dirname(CLI), '..', 'package.json'), join(copy, 'package.json'));
+      cpSync(join(dirname(CLI), '..', 'vocab'), join(copy, 'vocab'), { recursive: true });
+      const f = join(copy, 'dist', `${module}.js`), text = readFileSync(f, 'utf8'), at = text.indexOf('{\n', text.indexOf(fn)) + 1;
+      assert.ok(text.includes(fn) && at > 0, fn);
+      writeFileSync(f, `${text.slice(0, at)} throw new TypeError('zqplanted');${text.slice(at)}`);
+      const line = text.slice(0, at).split('\n').length;
+      for (const args of commands) {
+        const r = spawnSync(process.execPath, [join(copy, 'dist', 'cli.js'), ...args], { encoding: 'utf8', timeout: 20000, env: { ...process.env, CLAUDE_CONFIG_DIR: join(dir, 'config') } });
+        const what = `${module}.js, ltms ${args[0]}: ${r.stderr}`;
+        assert.equal(r.status, 1, what);
+        assert.ok(r.stderr.startsWith(`ltms ${args[0]}: stopped with an internal error (TypeError at ${module}.js:${line}). This is a bug in ltms`), what);
+        assert.ok(!r.stderr.includes('zqplanted') && r.stderr.trimEnd().split('\n').length === 1, what);
+      }
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 // ---- 0.0.2: what the fourth review found, each pinned ---------------------------------------------
 
 const README_TEXT = () => readFileSync(join(root, 'README.md'), 'utf8');
@@ -1651,6 +1678,9 @@ test("k17 (0.3.1): every message that calls an error a bug in ltms says where to
       ['search: a file', ['-r', inFile], ['search', 'zqvabsent', crash, DEMO], `ltms search: '${crash}': stopped with an internal error (`],
       ['index: a file', ['-r', inFile], ['index', crash, DEMO], `ltms index: '${crash}': stopped with an internal error (`],
       ['records: the run, in its file', ['-r', inFile], ['records', crash], 'ltms records: stopped with an internal error ('],
+      // until 0.3.1 these two ended with the error's own stack, and its message (review of the Windows change, T12)
+      ['skeleton: the run', ['-r', outside], ['skeleton', 'ZQXARG'], 'ltms skeleton: stopped with an internal error ('],
+      ['stats: the run', ['-r', outside], ['stats', 'ZQXARG'], 'ltms stats: stopped with an internal error ('],
       ['search: the run', ['-r', outside], ['search', 'ZQXARG', DEMO], 'ltms search: stopped with an internal error ('],
       ['index: the run', ['-r', outside], ['index', 'ZQXARG'], 'ltms index: stopped with an internal error ('],
       ['records: the run, its arguments', ['-r', outside], ['records', 'ZQXARG'], 'ltms records: stopped with an internal error ('],
