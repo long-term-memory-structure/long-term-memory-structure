@@ -21,7 +21,7 @@ import { createServer } from 'node:net';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { hostname, tmpdir } from 'node:os';
-import { accessTo, closeToReading, closeToWriting, endedBy, firstLineOf, giveItself, homeEnv, IDLE, lineOf, NO_CLOSING, NO_FIFOS, NO_LINKS, NO_MODES, NO_RENAME_OVER_OPEN, NO_SH, NOT_ALLOWED,
+import { accessTo, closeToReading, closeToWriting, endedBy, firstLineOf, forPowerShell, giveItself, homeEnv, IDLE, lineOf, NO_CLOSING, NO_FIFOS, NO_LINKS, NO_MODES, NO_RENAME_OVER_OPEN, NO_SH, NOT_ALLOWED,
   otherNamesOf, permissionsOf, quotedWord as shQuoted, reopen, reopenUnder, sh, slashed, WIN } from './platform.mjs';
 // ltms runs below with the cache off (LTMS_CACHE unset), and any sieve in a directory of this file's own, removed at exit
 { const { mkdtempSync: m, rmSync: r } = await import('node:fs'); const { tmpdir: d } = await import('node:os'); const c = m((await import('node:path')).join(d(), 'ltms-test-cache-')); process.env.XDG_CACHE_HOME = c; delete process.env.LTMS_CACHE; process.on('exit', () => r(c, { recursive: true, force: true })); }
@@ -2038,7 +2038,7 @@ test("ltms pin, a --to that is a file, or that holds files and no PINS.log: exit
     writeFileSync(join(held, 'mine.txt'), 'an invented file of my own');
     const h = ltms(t, ['pin', t.src(Q), '--to', held]);
     assert.deepEqual([h.code, h.out], [2, '']);
-    assert.equal(h.err, `ltms pin: the pin directory '${held}' already holds 'mine.txt', and no PINS.log: it is not a pin, and pin does not write among files it did not make. Pin into a directory of its own, e.g. ltms pin '${t.src(Q)}' --to '${join(held, 'claude-pins')}'; what it holds now: ls -A '${held}'${WIN ? ` (in PowerShell: ls -Force '${held}')` : ''}\n`);
+    assert.equal(h.err, `ltms pin: the pin directory '${held}' already holds 'mine.txt', and no PINS.log: it is not a pin, and pin does not write among files it did not make. Pin into a directory of its own, e.g. ltms pin '${t.src(Q)}' --to '${join(held, 'claude-pins')}'; what it holds now: ls -A '${held}'${WIN ? ` (in PowerShell: ls -Force -LiteralPath ${forPowerShell(held)})` : ''}\n`);
     assert.deepEqual(readdirSync(held), ['mine.txt']);
     const again = ltms(t, ['pin', t.src(Q), '--to', join(held, 'claude-pins')]);
     assert.deepEqual([again.code, rowsOf(again.out)[0].files.new], [0, 1], again.err);
@@ -4152,7 +4152,7 @@ test("ltms pin --from-hook with nothing on standard input, its root holding a si
     mkdirSync(weird);
     const r = ltms(t, ['pin', '--from-hook', '--to', t.to, '--root', weird], { input: '' });
     assert.equal(r.code, 2, r.err);
-    const m = /to try it by hand: (.*) \| ltms pin --from-hook --to /.exec(r.err);
+    const m = (WIN ? /to try it by hand, in Git Bash: (.*) \| ltms pin --from-hook --to / : /to try it by hand: (.*) \| ltms pin --from-hook --to /).exec(r.err);
     assert.ok(m, r.err);
     const shells = [undefined, ...['/usr/bin/dash', '/bin/dash'].filter((p) => existsSync(p)).slice(0, 1)];   // undefined: sh
     for (const shell of shells) {

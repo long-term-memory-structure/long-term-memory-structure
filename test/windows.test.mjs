@@ -12,14 +12,14 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, join, sep } from 'node:path';
+import { basename, delimiter, dirname, join, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { closeToReading, homeEnv, NO_CLOSING, NO_RAW_NAMES, NO_SH, notUtf8, POWERSHELLS, powershell, reopen, sh, WIN } from './platform.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url)), root = join(here, '..');
 const CLI = process.env.LTMS_CLI || join(root, 'dist', 'cli.js');
 const lib = (f) => import(pathToFileURL(join(dirname(CLI), f)).href);
-const { dashFor, givenPath, givenPaths, quoted, shellWord, windowsPath } = await lib('shell.js');
+const { dashFor, forPowerShell, givenPath, givenPaths, literalPath, quoted, readAlike, shellWord, windowsPath } = await lib('shell.js');
 const { checkPin, pinPaths } = await lib('pin.js');
 process.env.CLAUDE_CONFIG_DIR = join(tmpdir(), `ltms-windows-test-no-config-${process.pid}`);   // never the real one
 delete process.env.LTMS_CACHE;
@@ -73,9 +73,22 @@ const WORDS = [
 
 test('shell.ts, a word quoted for Windows: one quoted word, its backslashes as they are; between double quotes when it holds a single quote; as bash reads it when those would change it too; each read back by sh as the word it was, and the first two forms by a PowerShell where there is one', (t) => {
   for (const [word, form] of WORDS) assert.equal(quoted(word, 'win32'), form, word);
+  // the third form is bash's alone, and readAlike says which words have it
+  assert.deepEqual(WORDS.filter(([word]) => !readAlike(word)).map(([, form]) => form), WORDS.map(([, form]) => form).filter((form) => form.includes(`'${BS}''`)));
   if (!NO_SH) for (const [word, form] of WORDS) assert.equal(sh(`printf '%s|' ${form}`).stdout, `${word}|`, `sh reads ${form}`);
   if (!POWERSHELLS.length) t.diagnostic('no PowerShell here: the words are not read back by one');
   for (const shell of POWERSHELLS) for (const [word, form] of WORDS.filter((w) => !w[1].includes(`'${BS}''`))) {
+    assert.equal(powershell(`[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Write((${form}))`, { shell }).stdout, word, `${shell} reads ${form}`);
+  }
+});
+
+test('shell.ts, a word for PowerShell alone: between single quotes, each one in it twice, the typographic ones too, whatever else it holds; a path after -LiteralPath, from the current directory when it starts with a -; read back by a PowerShell where there is one', (t) => {
+  const forms = [...WORDS.map(([word]) => word), `C:${BS}pins [old]`, `${cp(0x2018)}a${cp(0x201b)}`, 'a"b'].map((word) => [word, forPowerShell(word)]);
+  for (const [word, form] of forms) assert.equal(form, `'${word.replace(/['\u2018-\u201b]/g, (c) => c + c)}'`, word);
+  assert.deepEqual(forms.find(([word]) => word === "O'Brien $HOME")[1], "'O''Brien $HOME'");
+  assert.deepEqual([literalPath(`C:${BS}O'Brien${BS}x [1]`), literalPath('-x')], [`-LiteralPath 'C:${BS}O''Brien${BS}x [1]'`, `-LiteralPath '.${BS}-x'`]);
+  if (!POWERSHELLS.length) t.diagnostic('no PowerShell here: the words are not read back by one');
+  for (const shell of POWERSHELLS) for (const [word, form] of forms) {
     assert.equal(powershell(`[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Write((${form}))`, { shell }).stdout, word, `${shell} reads ${form}`);
   }
 });
@@ -266,7 +279,7 @@ test('on Windows a name that is not whole UTF-16 (half a surrogate pair, which t
       const r = asWindows([...c, p], { dir });
       assert.equal(r.code, 1, r.err);
       assert.ok(r.err.includes(`x${BS}xed${BS}xa0${BS}x80.jsonl'`), r.err);
-      assert.ok(r.err.includes(`; ls '${p}' lists it.`), r.err);
+      assert.ok(r.err.includes(`; ls -l '${p}' lists it.`), r.err);
     }
   } finally { rm(dir); }
 });
@@ -280,6 +293,41 @@ test('records: a reader that stopped is EPIPE, and EOF on Windows: both are put 
       const r = asWindows(['records', f], { dir, patch: `const w = fs.writeSync; fs.writeSync = (fd, ...a) => { if (fd === 1) throw Object.assign(new Error('${code}'), { code: '${code}' }); return w(fd, ...a); };` });
       assert.equal(r.code, 1);
       assert.ok(r.err.includes(`writing them to stdout failed (${code}: the reader stopped before the end) after 0 of their lines were written`), r.err);
+    }
+  } finally { rm(dir); }
+});
+
+test("the line that installs the skill from PowerShell, run as printed: it writes the skill whole, and leaves the copy installed before as it was when npx.cmd is not there, fails, or fails after it has printed a part, whatever the program run before it ended with", { skip: !POWERSHELLS.length && 'no PowerShell here' }, () => {
+  const dir = tmp();
+  try {
+    const config = join(dir, "it's [a] $config"), target = join(config, 'skills', 'ltms', 'SKILL.md'), skill = readFileSync(join(root, 'skills', 'ltms', 'SKILL.md'), 'utf8');
+    const line = /^ltms skill: or in PowerShell: (.*)$/m.exec(asWindows(['skill'], { dir, env: { ...process.env, CLAUDE_CONFIG_DIR: config } }).err)[1];
+    assert.ok(line.startsWith('$s = $null; $s = npx.cmd -y long-term-memory-structure@'), line);
+    // an npx.cmd of each kind: a batch file on Windows, a script of sh elsewhere, where PowerShell runs a program by any name
+    const node = process.execPath, kinds = { 'not there': null, fails: ['exit /b 1', 'exit 1'], 'fails after a part': ['echo partial& exit /b 1', 'echo partial; exit 1'], works: [`"${node}" "${CLI}" skill 2>nul`, `exec "${node}" "${CLI}" skill 2>/dev/null`] };
+    const path = (process.env.PATH ?? '').split(delimiter).filter((d) => d && !existsSync(join(d, 'npx.cmd')));
+    for (const shell of POWERSHELLS) for (const [kind, stub] of Object.entries(kinds)) {
+      const bin = join(dir, `bin-${kind}`);
+      mkdirSync(bin, { recursive: true });
+      if (stub !== null) { writeFileSync(join(bin, 'npx.cmd'), WIN ? `@${stub[0]}\r\n` : `#!/bin/sh\n${stub[1]}\n`); if (!WIN) chmodSync(join(bin, 'npx.cmd'), 0o755); }
+      for (const before of ['', `& '${node}' -e "process.exit(0)"`, `& '${node}' -e "process.exit(1)"`]) {
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, 'the copy installed before\n');
+        const r = powershell(`${before}\n${line}`, { shell, env: { ...process.env, PATH: [bin, ...path].join(delimiter) } });
+        assert.equal(readFileSync(target, 'utf8'), kind === 'works' ? skill : 'the copy installed before\n', `${shell}, npx.cmd ${kind}, after ${before || 'nothing'}: ${r.stderr}`);
+      }
+    }
+  } finally { rm(dir); }
+});
+
+test("pin --from-hook on Windows: the line to try it by hand says it is Git Bash's when a path in it holds a single quote, which beside the JSON's double quotes PowerShell cannot be given in one form with it", () => {
+  const dir = tmp();
+  try {
+    for (const [name, where] of [['a home', ''], ["O'Brien", ', in Git Bash']]) {
+      const r = asWindows(['pin', '--from-hook', '--to', join(dir, 'pins')], { dir, input: '', env: { ...process.env, CLAUDE_CONFIG_DIR: join(dir, name) } });
+      assert.equal(r.code, 2);
+      const json = JSON.stringify({ transcript_path: join(dir, name, 'projects', '<project>', '<session>.jsonl') });
+      assert.ok(r.err.endsWith(`to try it by hand${where}: echo ${quoted(json, 'win32')} | ltms pin --from-hook --to ${quoted(join(dir, 'pins'), 'win32')}\n`), r.err);
     }
   } finally { rm(dir); }
 });
@@ -391,6 +439,12 @@ test('the commands in the pin library\'s notices are those of options.platform: 
       assert.ok(r.message.endsWith(`remove the lock: rm ${quotes}${lock.slice(t.to.length)}${quotes[0]}`), r.message);
     }
     rmSync(lock);
+    // a lock whose path holds [ or ]: PowerShell's rm reads them as a pattern, so its own form is given beside
+    const old = join(t.dir, "it's pins [old]"), oldLock = join(old, '.ltms-pin.lock');
+    mkdirSync(old);
+    writeFileSync(oldLock, JSON.stringify({ pid: process.pid, host: 'another-host.invalid', started: '2026-03-01T00:00:00.000Z' }));
+    const held = await pinPaths([t.root], { ...t.opts({ platform: 'win32', lockWaitMs: 0 }), to: old });
+    assert.ok(held.message.endsWith(`remove the lock: rm "${oldLock}" (in PowerShell: rm -LiteralPath '${oldLock.replaceAll("'", "''")}')`), held.message);
     for (const [platform, look] of WIN ? [['win32', `See who may read it: icacls ${win}"`]] : [['win32', `See who may read it: icacls ${win}"`], ['linux', `See its mode and owner: ls -ld ${posix}'`]]) {
       closeToReading(t.to, 0o300);
       let r;

@@ -23,7 +23,7 @@ import type { BigIntStats, Dirent, Stats } from 'node:fs';
 import { createHash, type Hash } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { homedir, hostname } from 'node:os';
-import { quoted, windowsPath } from './shell.js';
+import { literalPath, quoted, windowsPath } from './shell.js';
 
 // ---- the types ---------------------------------------------------------------------------------------------------
 
@@ -1001,8 +1001,11 @@ function busy(path: string, holder: PinLockHolder | null, seen: LockSeen, waited
       : seen === 'other-namespace'
         ? `is held by pid ${holder.pid} in another PID namespace on this host (a container or a sandbox: ${holder.pidns}), since ${holder.started}; whether that process still runs cannot be seen from here, so it counts as running, and it still held the lock after ${waited}`
         : `is held by pid ${holder.pid} on this host, since ${holder.started}; a process with that pid is running, and it still held the lock after ${waited}`;
+  // PowerShell's rm reads [ and ] as a pattern: it would remove nothing and say nothing, or remove the lock of another
+  // directory that the pattern matches (run: for backup[1], backup1's)
+  const inPowerShell = platform === 'win32' && /[[\]]/.test(path) ? ` (in PowerShell: rm ${literalPath(path)})` : '';
   return { k: 'busy', lock: path, holder, otherHost: seen === 'other-host', otherNamespace: seen === 'other-namespace', waitedMs,
-    message: `the lock '${path}' ${who}. If no pin is running, remove the lock: rm ${quoted(path, platform)}` };
+    message: `the lock '${path}' ${who}. If no pin is running, remove the lock: rm ${quoted(path, platform)}${inPowerShell}` };
 }
 
 /** The lock this pin took no longer holds what it wrote into it (removed, or another pin's), or PINS.log is no longer the

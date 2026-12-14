@@ -435,7 +435,7 @@ test('no path: the message gives the command with this directory\'s project fold
     assert.equal(ran.status, 0, ran.stderr);
     rmSync(join(dir, cfg, 'projects', name), { recursive: true });
     const gone = ltms(['index'], { cwd: dir, env });
-    assert.ok(gone.err.endsWith(`which does not exist; ${WIN ? "ls '.\\-cfg\\projects'" : "ls -- '-cfg/projects'"} lists the project folders: ltms index ${DASH} ${inProjects('<folder>')}\n`), gone.err);
+    assert.ok(gone.err.endsWith(`which does not exist; ${WIN ? "ls -l '.\\-cfg\\projects'" : "ls -- '-cfg/projects'"} lists the project folders: ltms index ${DASH} ${inProjects('<folder>')}\n`), gone.err);
   } finally { rm(dir); }
 });
 

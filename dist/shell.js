@@ -5,8 +5,8 @@
 //   Linux, macOS  sh, bash, zsh and fish read each word back.
 //   Windows       Git Bash and PowerShell do. cmd.exe knows no single quotes: a command that holds them is not for it.
 //
-// Every function but windowsPath, a word for Windows alone, takes the platform whose rules apply (this one by default), so
-// that test/windows.test.mjs holds Windows' on every system.
+// Every function takes the platform whose rules apply (this one by default), but those whose words are for Windows alone, so
+// that test/windows.test.mjs holds Windows' rules on every system.
 import { readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -39,6 +39,8 @@ export function quoted(s, platform = process.platform) {
         return `"${s}"`;
     return `'${s.replace(/'/g, `'${BS}''`)}'`;
 }
+/** Whether both shells of Windows read what quoted writes there of a word: when not, its form is Git Bash's alone. */
+export const readAlike = (s) => !SINGLE.test(s) || !NOT_IN_DOUBLE.test(s);
 /** A word the shell reads as itself, else the word quoted. It never starts with '-' (an option), '=' (zsh looks the rest
  *  up as a command) or '%' (fish reads %self as its process id). On Windows it starts with a letter, _ or a path's /, ./
  *  or ../ (PowerShell hands a script 7 for 007, and nothing for @me), and holds no ',' (which makes a list there). */
@@ -51,9 +53,15 @@ export function shellWord(s, platform = process.platform) {
  *  read as an option. On Windows it is quoted: PowerShell keeps a bare -- for itself when the command is a script, as
  *  the ltms.ps1 that npm makes is. */
 export const dashFor = (words, platform = process.platform) => (words.some((w) => w.startsWith('-')) ? (platform === 'win32' ? " '--'" : ' --') : '');
-/** A path as a word for a program of Windows that is not ltms (icacls, fsutil, PowerShell's ls). None of them knows --:
- *  a path that starts with '-' is written from the current directory. */
-export const windowsPath = (p) => quoted(p.startsWith('-') ? `.${BS}${p}` : p, 'win32');
+/** A word of a command for PowerShell alone: between single quotes, every one in it written twice (and so the four
+ *  typographic ones, each of which it reads as one): no other character means anything there. */
+export const forPowerShell = (s) => `'${s.replace(new RegExp(SINGLE, 'g'), '$&$&')}'`;
+/** A path as a word for a program of Windows that is not ltms (icacls, fsutil, ls), and for a command of PowerShell's own
+ *  (Get-Content, Remove-Item), after -LiteralPath: without that, they read [ and ] as a pattern. None of them knows --: a
+ *  path that starts with '-' is written from the current directory. */
+const fromHere = (p) => (p.startsWith('-') ? `.${BS}${p}` : p);
+export const windowsPath = (p) => quoted(fromHere(p), 'win32');
+export const literalPath = (p) => `-LiteralPath ${forPowerShell(fromHere(p))}`;
 /** A path as it was meant, where the shell left a part of it to the program. On Windows, a ~ that starts it (alone, or
  *  before a separator) is the home directory: Git Bash writes that itself, but cmd.exe, Windows PowerShell, and
  *  PowerShell before 7.5 hand the ~ on, and a pin --to ~/claude-pins would go into a new directory named ~. */

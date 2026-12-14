@@ -43,8 +43,11 @@ export const jsonlIn = (dir) => (WIN ? quotedWord(`${dir}\\*.jsonl`) : `${quoted
 export const permissionsOf = (p, kind = 'file') => (WIN ? `icacls ${outside(p)}` : `ls -l${kind === 'directory' ? 'd' : ''}${p.startsWith('-') ? ' --' : ''} ${quotedWord(p)}`);
 /** The sentence that gives it for a file of the pin. */
 export const accessTo = (p) => (WIN ? `See who may read it: ${permissionsOf(p)}` : `See its mode and owner: ${permissionsOf(p)}`);
+/** A word of a command for PowerShell alone: between single quotes, every single quote in it twice, the typographic ones
+ *  (U+2018 to U+201B), which it reads as one, too. */
+export const forPowerShell = (s) => `'${[...s].map((c) => (c === "'" || (c >= String.fromCharCode(0x2018) && c <= String.fromCharCode(0x201b)) ? c + c : c)).join('')}'`;
 /** The command that prints a file's line n, as --check gives it; and its first line, as a refusal does. */
-const inPowerShell = (p, n) => (WIN ? ` (in PowerShell: Get-Content ${outside(p)} -TotalCount ${n}${n === 1 ? '' : ' | Select-Object -Last 1'})` : '');
+const inPowerShell = (p, n) => (WIN ? ` (in PowerShell: Get-Content -Encoding UTF8 -LiteralPath ${forPowerShell(p.startsWith('-') ? `.\\${p}` : p)} -TotalCount ${n}${n === 1 ? '' : ' | Select-Object -Last 1'})` : '');
 export const lineOf = (p, n) => `sed -n '${n}p' ${quotedWord(p)}${inPowerShell(p, n)}`;
 export const firstLineOf = (p) => `head -n 1 ${quotedWord(p)}${inPowerShell(p, 1)}`;
 /** The command that names a file's other names. */

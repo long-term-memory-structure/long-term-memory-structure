@@ -13,7 +13,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { homeEnv, NO_POWERSHELL, NO_SH, POWERSHELLS, powershell, quotedWord, sh, WIN } from './platform.mjs';
+import { forPowerShell, homeEnv, NO_POWERSHELL, NO_SH, POWERSHELLS, powershell, sh, WIN } from './platform.mjs';
 // ltms runs below with the cache off (LTMS_CACHE unset), and any sieve in a directory of this file's own, removed at exit
 { const { mkdtempSync: m, rmSync: r } = await import('node:fs'); const { tmpdir: d } = await import('node:os'); const c = m((await import('node:path')).join(d(), 'ltms-test-cache-')); process.env.XDG_CACHE_HOME = c; delete process.env.LTMS_CACHE; process.on('exit', () => r(c, { recursive: true, force: true })); }
 
@@ -47,7 +47,7 @@ const shBlocks = (t) => [...t.matchAll(/```sh\n([\s\S]*?)```/g)].map((m) => m[1]
 const sectionOf = (t, head) => { const s = t.indexOf(`\n## ${head}`); assert.ok(s >= 0, head); const e = t.indexOf('\n## ', s + 1); return t.slice(s, e < 0 ? undefined : e); };
 
 /** The line that installs the skill in `dir` from PowerShell, which ltms skill gives beside sh's on Windows. */
-const psLine = (dir) => `$s = npx -y long-term-memory-structure@${MINOR} skill; if ($LASTEXITCODE -eq 0) { New-Item -ItemType Directory -Force ${quotedWord(dir)} > $null; [IO.File]::WriteAllText(${quotedWord(join(dir, 'SKILL.md'))}, ($s -join "\`n") + "\`n") }`;
+const psLine = (dir) => `$s = $null; $s = npx.cmd -y long-term-memory-structure@${MINOR} skill; if ($s -and $LASTEXITCODE -eq 0) { New-Item -ItemType Directory -Force ${forPowerShell(dir)} > $null; [IO.File]::WriteAllText(${forPowerShell(join(dir, 'SKILL.md'))}, ($s -join "\`n") + "\`n") }`;
 
 test('ltms skill prints skills/ltms/SKILL.md byte for byte (exit 0), and on stderr the line that installs it, with npx -y and the minor version', () => {
   const r = ltms(['skill']);

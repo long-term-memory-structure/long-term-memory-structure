@@ -33,7 +33,7 @@ import type { SearchCounts, SearchKind, SearchNotSearched, SearchQuery, SearchRe
 import { indexTranscript } from './session.js';
 import { checkPin, claudeConfigDir, isSweepShaped, pinPaths, projectPinReaches } from './pin.js';
 import type { PinCheckDone, PinCoverage, PinDone, PinLogLine, PinRefusal } from './pin.js';
-import { dashFor as dashAmong, givenPath, givenPaths, quoted as quotedWord, shellWord as wordOf, windowsPath } from './shell.js';
+import { dashFor as dashAmong, forPowerShell, givenPath, givenPaths, literalPath, quoted as quotedWord, readAlike, shellWord as wordOf, windowsPath } from './shell.js';
 import { applyAllow, inapplicableSubKinds, buildReport, checkReport, collectFiles, listBytes, loadVocabulary, readShapes, reviewLines, reviewTotals, shapesLanguage, writeReport, ShapesUsageError, SHAPES_FLOOR, SHAPES_MAX_LINE, SHAPES_MIN_FLOOR, SHAPES_NAMES_PER_PATH } from './shapes.js';
 import type { ByteDirent, ShapesProblem, ShapesVocabulary } from './shapes.js';
 import { writeRecords, RecordsLineTooLong, RECORD_KINDS } from './records.js';
@@ -1003,7 +1003,7 @@ const projectsDash = (): string => dashFor([projectsDir().raw]);
 function noPathMessage(cmd: 'search' | 'index', query?: string): string {
   const p = projectFolder(), { base, raw, folderIn } = projectsDir(), lead = projectsDash();
   const words = query === undefined ? [] : [query];
-  const run = `ltms ${cmd}${dashFor(words) || lead}${words.map((w) => ` ${quoted(w)}`).join('')}`, ls = WIN && claudeConfigDir().fromEnv ? `ls ${windowsPath(raw)}` : `ls${lead} ${base}`;
+  const run = `ltms ${cmd}${dashFor(words) || lead}${words.map((w) => ` ${quoted(w)}`).join('')}`, ls = WIN && claudeConfigDir().fromEnv ? `ls -l ${windowsPath(raw)}` : `ls${lead} ${base}`;   // on Windows -l: PowerShell's -LiteralPath
   const head = `ltms ${cmd}: no path given. Give the transcripts' folder or files${query === undefined ? '' : ' after the query'}`;
   if (!p) return `${head}. The current directory no longer exists, so its project folder cannot be named; ${ls} lists the project folders: ${run} ${folderIn('<folder>')}`;
   if (p.long) return `${head}. This directory's path is longer than 200 characters, so Claude Code cuts its folder's name and adds a hash: find the folder with ${ls}, then run ${run} ${folderIn('<folder>')}`;
@@ -1151,8 +1151,8 @@ function searchNotices(q: SearchQuery, s: SearchSetup): string[] {
  *  digits. */
 const escapedName = (b: Buffer): string => [...b].map((x) => (x >= 0x20 && x < 0x7f && x !== 0x5c ? String.fromCharCode(x) : `${BS}x${x.toString(16).padStart(2, '0')}`)).join('');
 /** The end of the message on a name that is not UTF-8: the command that shows it. On Windows, where a name is UTF-16 and
- *  one that is not whole gives such bytes, Git Bash's ls and PowerShell's both list it. */
-const showsNames = (d: string): string => (WIN ? `ls ${windowsPath(d)} lists it` : `ls -b${dashFor([d])} ${q(d)} shows the name`);
+ *  one that is not whole gives such bytes, Git Bash's ls -l and PowerShell's (-LiteralPath) both list it. */
+const showsNames = (d: string): string => (WIN ? `ls -l ${windowsPath(d)} lists it` : `ls -b${dashFor([d])} ${q(d)} shows the name`);
 /** A directory's entry as the walk reads it: listed by its bytes (`e`), its name decoded, and whether that text gives
  *  its bytes back (`valid`). Only a valid name is used as text: a name that is not valid UTF-8 decodes with U+FFFD for
  *  each such byte, and so can spell another entry's name, a twin's (S375's known issue k13). */
@@ -1807,10 +1807,12 @@ function skillInstallLine(): string {
   return `mkdir -p${dash} ${dir} && npx -y long-term-memory-structure@${minor} skill > ${file('SKILL.md.tmp')} && mv${dash} ${file('SKILL.md.tmp')} ${file('SKILL.md')}`;
 }
 /** The same for PowerShell, 5.1 too: it has no && there, its > writes UTF-16, and Set-Content would end the lines in CR LF.
- *  The skill is taken first, so a run that fails leaves the old copy whole, and then written as it is. */
+ *  The skill is taken first, and then written as it is; a run that fails leaves the old copy whole, and so does an npx that
+ *  cannot start, which prints nothing and leaves $LASTEXITCODE as the program before it set it: $s, emptied first, is asked
+ *  too. npx.cmd by its whole name: npx alone is npx.ps1, a script, and Windows' own policy for a PC runs none. */
 function skillInstallInPowerShell(): string {
   const dir = resolve(claudeConfigDir().path, 'skills', 'ltms'), minor = readVersion().split('.').slice(0, 2).join('.');
-  return `$s = npx -y long-term-memory-structure@${minor} skill; if ($LASTEXITCODE -eq 0) { New-Item -ItemType Directory -Force ${quoted(dir)} > $null; [IO.File]::WriteAllText(${quoted(join(dir, 'SKILL.md'))}, ($s -join "\`n") + "\`n") }`;
+  return `$s = $null; $s = npx.cmd -y long-term-memory-structure@${minor} skill; if ($s -and $LASTEXITCODE -eq 0) { New-Item -ItemType Directory -Force ${forPowerShell(dir)} > $null; [IO.File]::WriteAllText(${forPowerShell(join(dir, 'SKILL.md'))}, ($s -join "\`n") + "\`n") }`;
 }
 const installOrWhy = (line: () => string): string => { try { return line(); } catch (e) { return `(the version could not be read from package.json: ${(e as NodeJS.ErrnoException)?.code ?? 'an error'}; the line is in the README)`; } };
 const skillHelp = (): string => help(`ltms skill
@@ -2061,8 +2063,10 @@ function readPinArgs(argv: string[]): PinArgsRead {
 type HookRead = { k: 'hook'; transcript: string; project: string } | { k: 'usage'; message: string };
 async function readHook(to: string, root: string): Promise<HookRead> {
   // on Windows echo, which both shells there have, and which neither reads a backslash in (a dash may: printf elsewhere)
-  const example = q(JSON.stringify({ transcript_path: WIN ? join(root, '<project>', '<session>.jsonl') : `${root}/<project>/<session>.jsonl` }));
-  const byHand = `In a hook, Claude Code writes that JSON; to try it by hand: ${WIN ? 'echo' : "printf '%s\\n'"} ${example} | ltms pin --from-hook --to ${q(to)}`;
+  const example = JSON.stringify({ transcript_path: WIN ? join(root, '<project>', '<session>.jsonl') : `${root}/<project>/<session>.jsonl` });
+  // the JSON's own double quotes leave a path with a single quote no form that PowerShell reads too
+  const where = WIN && ![example, to].every(readAlike) ? ', in Git Bash' : '';
+  const byHand = `In a hook, Claude Code writes that JSON; to try it by hand${where}: ${WIN ? 'echo' : "printf '%s\\n'"} ${q(example)} | ltms pin --from-hook --to ${q(to)}`;
   const usage = (what: string): HookRead => ({ k: 'usage', message: `--from-hook reads a Claude Code hook's JSON from standard input, and ${what}. ${byHand}` });
   if (process.stdin.isTTY) return usage('standard input is a terminal');
   let raw: Buffer;
@@ -2106,7 +2110,7 @@ const isLink = (p: string): boolean => { try { return lstatSync(p).isSymbolicLin
 const readable = (p: string): boolean => { try { if (WIN) closeSync(openSync(p, 'r')); else accessSync(p, fsConstants.R_OK); return true; } catch { return false; } };
 
 /** What follows a command of Git Bash's that prints line n of a file (head, sed), on Windows: PowerShell's. */
-const inPowerShell = (file: string, n: number): string => (WIN ? ` (in PowerShell: Get-Content ${windowsPath(file)} -TotalCount ${n}${n === 1 ? '' : ' | Select-Object -Last 1'})` : '');
+const inPowerShell = (file: string, n: number): string => (WIN ? ` (in PowerShell: Get-Content -Encoding UTF8 ${literalPath(file)} -TotalCount ${n}${n === 1 ? '' : ' | Select-Object -Last 1'})` : '');
 /** Who may read a file: its mode and owner; on Windows, which has neither, its access list. */
 const accessTo = (file: string): string => (WIN ? `See who may read it: icacls ${windowsPath(file)}` : `See its mode and owner: ls -l ${q(file)}`);
 
@@ -2149,7 +2153,7 @@ function pinNext(r: PinRefusal, a: PinArgs, paths: string[], root: string): stri
           : kind === 'unreadable' ? `${accessTo(log)}; ${elsewhereToo}`
             : `See what it is: ls -l ${q(log)}; ${elsewhereToo}`;
     }
-    case 'to-holds-files': return `Pin into a directory of its own, e.g. ltms pin ${given} --to ${q(join(a.to!, 'claude-pins'))}; what it holds now: ls -A ${q(a.to!)}${WIN ? ` (in PowerShell: ls -Force ${windowsPath(a.to!)})` : ''}`;
+    case 'to-holds-files': return `Pin into a directory of its own, e.g. ltms pin ${given} --to ${q(join(a.to!, 'claude-pins'))}; what it holds now: ls -A ${q(a.to!)}${WIN ? ` (in PowerShell: ls -Force ${literalPath(a.to!)})` : ''}`;
     case 'not-a-pin': {
       // a PINS.log that is there is looked at with ls, which reads nothing through it: one that is not a regular file (a
       // link, a FIFO, a directory) for what it is, a regular file the check could not read for its mode and owner. The
