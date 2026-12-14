@@ -544,6 +544,34 @@ test("the line that installs the skill from PowerShell, run as printed: it write
   } finally { rm(dir); }
 });
 
+test("ltms skill on Windows gives a line for PowerShell too: npx.cmd by its whole name, nothing written unless the skill was printed and npx ended well, and each path in PowerShell's own quotes; elsewhere it gives none", () => {
+  const dir = tmp();
+  try {
+    const config = join(dir, "it's [a] $config"), skill = join(config, 'skills', 'ltms'), env = { ...process.env, CLAUDE_CONFIG_DIR: config };
+    const minor = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version.split('.').slice(0, 2).join('.');
+    assert.equal(asWindows(['skill'], { dir, env }).err.split('\n')[1], `ltms skill: or in PowerShell: $s = $null; $s = npx.cmd -y long-term-memory-structure@${minor} skill; if ($s -and $LASTEXITCODE -eq 0) { New-Item -ItemType Directory -Force '${skill.replace("'", "''")}' > $null; [IO.File]::WriteAllText('${join(skill, 'SKILL.md').replace("'", "''")}', ($s -join "${TICK}n") + "${TICK}n") }`);
+    if (!WIN) assert.ok(!spawnSync(process.execPath, [CLI, 'skill'], { encoding: 'utf8', env }).stderr.includes('PowerShell'));
+  } finally { rm(dir); }
+});
+
+test('on Windows the commands for PowerShell in the messages of ltms pin take the path as it stands, [ and ] too, and read PINS.log as UTF-8; run as printed where there is a PowerShell', (t) => {
+  const dir = tmp();
+  try {
+    const p = sessions(dir, 1), held = join(dir, "it's held [1]"), log = join(dir, "it's a log [1]", 'PINS.log'), own = (path) => `-LiteralPath '${path.replace("'", "''")}'`;
+    mkdirSync(held); mkdirSync(dirname(log));
+    writeFileSync(join(held, 'mine.txt'), 'x');
+    writeFileSync(log, `${cp(0x5d0)} first line\nand another\n`);   // a letter that is not ASCII: 5.1 reads a file as the system's code page unless told
+    const inPowerShell = (to) => /\(in PowerShell: (.*?)\)(?:;|$)/m.exec(asWindows(['pin', p, '--to', to, '--root', join(dir, 'projects')], { dir }).err)?.[1];
+    const ls = inPowerShell(held), first = inPowerShell(dirname(log));
+    assert.deepEqual([ls, first], [`ls -Force ${own(held)}`, `Get-Content -Encoding UTF8 ${own(log)} -TotalCount 1`]);
+    if (!POWERSHELLS.length) t.diagnostic('no PowerShell here: the two are not run in one');
+    for (const shell of POWERSHELLS) {
+      assert.deepEqual(readByPowerShell([`(${first})`], shell), [`${cp(0x5d0)} first line`], shell);
+      if (WIN) assert.match(powershell(ls, { shell }).stdout, /mine\.txt/, shell);   // elsewhere ls is the system's own program
+    }
+  } finally { rm(dir); }
+});
+
 test("pin --from-hook on Windows: the line to try it by hand says it is Git Bash's when a path in it holds a single quote, which beside the JSON's double quotes PowerShell cannot be given in one form with it", () => {
   const dir = tmp();
   try {
