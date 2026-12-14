@@ -2423,6 +2423,9 @@ const PIN_OPTION_KEY = { '--to': 'to', '--root': 'root', '--check': 'check' };
 const PIN_OPTIONS = '--to, --root, --from-hook, --check, --list, --rehash, --help and --version';
 /** A path in a next command: single-quoted, a quote in it written as the shell reads it back. */
 const q = quoted;
+/** The --root that pin was given, for the end of a command a message gives: without it the command would go by the default
+ *  root, outside which the same paths are refused. */
+const rootGiven = (a) => (a.root === undefined ? '' : ` --root ${q(a.root)}`);
 function readPinArgs(argv) {
     const a = { k: 'args', paths: [], given: [], fromHook: false, list: false, rehash: false };
     const usage = (message) => ({ k: 'usage', message });
@@ -2479,12 +2482,12 @@ function readPinArgs(argv) {
     a.paths = givenPaths(a.given);
     return a;
 }
-async function readHook(to, root) {
+async function readHook(a, to, root) {
     // on Windows echo, which both shells there have, and which neither reads a backslash in (a dash may: printf elsewhere)
     const example = JSON.stringify({ transcript_path: WIN ? join(root, '<project>', '<session>.jsonl') : `${root}/<project>/<session>.jsonl` });
     // the JSON's own double quotes leave a path with a single quote no form that PowerShell reads too
     const where = WIN && ![example, to].every(readAlike) ? ', in Git Bash' : '';
-    const byHand = `In a hook, Claude Code writes that JSON; to try it by hand${where}: ${WIN ? 'echo' : "printf '%s\\n'"} ${q(example)} | ltms pin --from-hook --to ${q(to)}`;
+    const byHand = `In a hook, Claude Code writes that JSON; to try it by hand${where}: ${WIN ? 'echo' : "printf '%s\\n'"} ${q(example)} | ltms pin --from-hook --to ${q(to)}${rootGiven(a)}`;
     const usage = (what) => ({ k: 'usage', message: `--from-hook reads a Claude Code hook's JSON from standard input, and ${what}. ${byHand}` });
     if (process.stdin.isTTY)
         return usage('standard input is a terminal');
@@ -2618,9 +2621,9 @@ function pinNext(r, a, paths, asGiven, root) {
     const given = asGiven.map(q).join(' ');
     const another = () => pinsExample(root, paths);
     switch (r.reason) {
-        case 'to-inside-config': return `Choose a directory outside it, e.g. ltms pin ${given} --to ${another()}`;
+        case 'to-inside-config': return `Choose a directory outside it, e.g. ltms pin ${given} --to ${another()}${rootGiven(a)}`;
         case 'to-inside-path':
-        case 'to-inside-root': return `Choose a pin directory outside the paths given and outside the root, e.g. ltms pin ${given} --to ${another()}`;
+        case 'to-inside-root': return `Choose a pin directory outside the paths given and outside the root, e.g. ltms pin ${given} --to ${another()}${rootGiven(a)}`;
         case 'path-inside-to': return `A pin is not pinned again: give paths under the root ${q(root)}. To check this pin: ltms pin --check ${q(a.to)}`;
         case 'path-outside-root': {
             // a project directory under the root that is a symbolic link leads outside it: pin goes by where a path leads
@@ -2631,14 +2634,14 @@ function pinNext(r, a, paths, asGiven, root) {
             }
             return `Give paths under ${q(root)}, or name the root they are under: ltms pin ${given} --to ${q(a.to)} --root <dir>`;
         }
-        case 'to-not-a-directory': return `Give a directory, new or a pin, e.g. ltms pin ${given} --to ${another()}`;
+        case 'to-not-a-directory': return `Give a directory, new or a pin, e.g. ltms pin ${given} --to ${another()}${rootGiven(a)}`;
         case 'root-differs': {
             const rec = r.recordedRoot; // as the library read it: the log is not read again here
             if (rec === undefined)
                 return 'Give the root it records with --root, or pin into another directory (--to).';
             // paths outside the root it records would be refused with that root too: only another directory takes them
             if (!paths.every((p) => isUnder(p, rec)))
-                return `The paths given are not under the root it records, so pin them into another directory, e.g. ltms pin ${given} --to ${another()}${a.root === undefined ? '' : ` --root ${q(a.root)}`}`;
+                return `The paths given are not under the root it records, so pin them into another directory, e.g. ltms pin ${given} --to ${another()}${rootGiven(a)}`;
             return `Pin with the root it records: ltms pin ${given} --to ${q(a.to)} --root ${q(rec)}; or pin into another directory (--to).`;
         }
         case 'log-unreadable': {
@@ -2659,7 +2662,7 @@ function pinNext(r, a, paths, asGiven, root) {
                     : kind === 'unreadable' ? `${accessTo(log)}; ${elsewhereToo}`
                         : `See what it is: ls -l ${q(log)}; ${elsewhereToo}`;
         }
-        case 'to-holds-files': return `Pin into a directory of its own, e.g. ltms pin ${given} --to ${q(pathIn(a.to, pinsName(a.to, root)))}; what it holds now: ls -A ${q(a.to)}${WIN ? ` (in PowerShell: ls -Force ${literalPath(a.to)})` : ''}`;
+        case 'to-holds-files': return `Pin into a directory of its own, e.g. ltms pin ${given} --to ${q(pathIn(a.to, pinsName(a.to, root)))}${rootGiven(a)}; what it holds now: ls -A ${q(a.to)}${WIN ? ` (in PowerShell: ls -Force ${literalPath(a.to)})` : ''}`;
         case 'not-a-pin': {
             // a PINS.log that is there is looked at with ls, which reads nothing through it: one that is not a regular file (a
             // link, a FIFO, a directory) for what it is, a regular file the check could not read for its mode and owner. The
@@ -2723,7 +2726,7 @@ function printPinned(r, a, asGiven, root) {
     }
     if (f.seen === 0) {
         const s = c.skipped;
-        err(`ltms pin: nothing to pin under ${asGiven.map(q).join(', ')}: no file there is of a transcript's shape (<name>.jsonl and <name>.jsonl.superseded-* in a project directory, and the files under a session's subagents/, tool-results/, workflows/ and mcp-tasks/); passed over: ${plural(s.notSessionShaped, 'other file', 'other files')}, ${plural(s.symlinks, 'symbolic link', 'symbolic links')}, ${plural(s.memory, 'memory/ directory', 'memory/ directories')} and ${plural(s.git, '.git directory', '.git directories')}. Pin a project directory under the root, e.g. ltms pin ${q(root)} --to ${q(a.to)}`);
+        err(`ltms pin: nothing to pin under ${asGiven.map(q).join(', ')}: no file there is of a transcript's shape (<name>.jsonl and <name>.jsonl.superseded-* in a project directory, and the files under a session's subagents/, tool-results/, workflows/ and mcp-tasks/); passed over: ${plural(s.notSessionShaped, 'other file', 'other files')}, ${plural(s.symlinks, 'symbolic link', 'symbolic links')}, ${plural(s.memory, 'memory/ directory', 'memory/ directories')} and ${plural(s.git, '.git directory', '.git directories')}. Pin a project directory under the root, e.g. ltms pin ${q(root)} --to ${q(a.to)}${rootGiven(a)}`);
     }
     return r.interrupted !== null ? 1 : 0;
 }
@@ -2856,17 +2859,17 @@ async function pinMain(argv) {
         return printChecked(r);
     }
     if (a.fromHook && a.paths.length) {
-        err(`ltms pin: --from-hook takes the path from the hook's JSON, so it takes no paths, and ${a.given.map(q).join(', ')} ${a.given.length === 1 ? 'was' : 'were'} given. In a hook: ltms pin --from-hook --to ${a.to === undefined ? '<dir>' : q(a.to)}`);
+        err(`ltms pin: --from-hook takes the path from the hook's JSON, so it takes no paths, and ${a.given.map(q).join(', ')} ${a.given.length === 1 ? 'was' : 'were'} given. In a hook: ltms pin --from-hook --to ${a.to === undefined ? '<dir>' : q(a.to)}${rootGiven(a)}`);
         return 2;
     }
     if (a.to === undefined) {
         const what = a.fromHook ? '--from-hook' : a.given.length ? a.given.map(q).join(' ') : q(root);
-        err(`ltms pin: ${a.paths.length || a.fromHook ? 'no --to' : 'no paths and no --to'}: name the directory to write the copies into, outside Claude Code's config directory ${q(config)}, e.g. ltms pin ${what} --to ${pinsExample(root, a.paths)}`);
+        err(`ltms pin: ${a.paths.length || a.fromHook ? 'no --to' : 'no paths and no --to'}: name the directory to write the copies into, outside Claude Code's config directory ${q(config)}, e.g. ltms pin ${what} --to ${pinsExample(root, a.paths)}${rootGiven(a)}`);
         return 2;
     }
     let paths = a.paths, asGiven = a.given;
     if (a.fromHook) {
-        const h = await readHook(a.to, root);
+        const h = await readHook(a, a.to, root);
         if (h.k === 'usage') {
             err(`ltms pin: ${h.message}`);
             return 2;
@@ -2875,7 +2878,7 @@ async function pinMain(argv) {
         paths = asGiven = [h.project];
     }
     if (!paths.length) {
-        err(`ltms pin: no paths: give the directories or files to pin, under the root ${q(root)}, e.g. ltms pin ${q(root)} --to ${q(a.to)}; in a hook, ltms pin --from-hook --to ${q(a.to)}`);
+        err(`ltms pin: no paths: give the directories or files to pin, under the root ${q(root)}, e.g. ltms pin ${q(root)} --to ${q(a.to)}${rootGiven(a)}; in a hook, ltms pin --from-hook --to ${q(a.to)}${rootGiven(a)}`);
         return 2;
     }
     const r = await pinPaths(paths, { to: a.to, root, configDir: config, rehash: a.rehash });

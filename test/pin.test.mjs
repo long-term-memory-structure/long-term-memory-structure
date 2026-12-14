@@ -5425,8 +5425,39 @@ test("ltms pin, the pin directory an example gives is one that works: ~/claude-p
     // beside files that are no pin: a name there, under the same rule
     const held = pin(in3.config, in3.p, '--to', join(home, 'claude-pins-2'));
     assert.ok(held.err.includes(`e.g. ltms pin ${shQuoted(in3.p)} --to ${shQuoted(join(home, 'claude-pins-2', 'claude-pins'))}; `), held.err);
+    assert.equal(pin(in2.config, in2.p, '--to', join(home, 'claude-pins-2', 'claude-pins')).code, 0);
+    assert.ok(pin(in3.config, in3.p, '--to', join(home, 'claude-pins-2')).err.includes(` --to ${shQuoted(join(home, 'claude-pins-2', 'claude-pins-2'))}; `), 'the name under it holds the pins of another root');
     // a home directory inside what a pin directory may not be in: no name there works, and none is given
     assert.deepEqual(examples(pin(home)), ['<dir>']);
+  } finally { t.clean(); }
+});
+
+test("ltms pin with --root: the command a message gives has it too, and runs as printed (0.3.1 left it out, and the command was refused, its paths outside the default root)", { skip: NO_SH }, () => {
+  const t = tree();
+  try {
+    const home = join(t.tmp, 'home'), alt = join(t.tmp, "another's root"), p = join(alt, 'proj'), empty = join(alt, 'empty'), file = join(t.tmp, 'file'), held = join(t.tmp, 'held');
+    for (const d of [home, p, empty, held]) mkdirSync(d, { recursive: true });
+    writeFileSync(join(p, `${SB}.jsonl`), L1);
+    for (const f of [file, join(held, 'mine.txt')]) writeFileSync(f, 'x');
+    const env = homeEnv(home), rooted = ` --root ${shQuoted(alt)}`, pin = (args, o = {}) => ltms(t, ['pin', ...args, '--root', alt], { env, ...o });
+    // no --to; no paths and no --to; a --to inside the configuration directory, inside the path, a file, beside other files,
+    // the pins of another root; no paths; nothing to pin under the path
+    const theirs = join(t.tmp, 'theirs');
+    assert.equal(ltms(t, ['pin', t.root, '--to', theirs], { env }).code, 0);
+    const cases = [[p], [], [p, '--to', join(t.config, 'pins')], [p, '--to', join(p, 'pins')], [p, '--to', file], [p, '--to', held], [p, '--to', theirs], ['--to', t.to], [empty, '--to', t.to]];
+    for (const args of cases) {
+      const r = pin(args), what = `${args.join(' ')}: ${r.err}`, command = /e\.g\. (ltms pin .*?)(?:; .*)?$/m.exec(r.err)?.[1];
+      assert.ok(command?.endsWith(rooted), what);
+      const ran = sh(`ltms() { "$PIN_TEST_NODE" "$PIN_TEST_CLI" "$@"; }; ${command}`, { cwd: t.tmp, env: { ...process.env, ...env, CLAUDE_CONFIG_DIR: t.config, PIN_TEST_NODE: process.execPath, PIN_TEST_CLI: CLI } });
+      assert.deepEqual([ran.status, JSON.parse(ran.stdout.split('\n')[0]).files.seen], [0, 1], `${what}${command}: ${ran.stderr}`);
+      if (r.err.includes('; in a hook, ')) assert.ok(r.err.endsWith(`; in a hook, ltms pin --from-hook --to ${shQuoted(t.to)}${rooted}\n`), what);
+    }
+    // the hook's: no --to, a path beside it, nothing on standard input
+    for (const [args, end] of [[['--from-hook'], `ltms pin --from-hook --to ~/claude-pins${rooted}\n`], [['--from-hook', p], `ltms pin --from-hook --to <dir>${rooted}\n`], [['--from-hook', '--to', t.to], ` | ltms pin --from-hook --to ${shQuoted(t.to)}${rooted}\n`]]) {
+      const r = pin(args, { input: '' });
+      assert.equal(r.code, 2);
+      assert.ok(r.err.endsWith(end), r.err);
+    }
   } finally { t.clean(); }
 });
 

@@ -246,7 +246,7 @@ test('on Windows a printed command gives a path back as it was given, a ~ or a *
     const pin = asWindows(['pin', all], { dir });
     assert.ok(pin.err.endsWith(`e.g. ltms pin ${quoted(all, 'win32')} --to ~/claude-pins\n`), pin.err.slice(-300));
     const refused = asWindows(['pin', all, '--to', join(p, 'pins'), '--root', join(dir, 'projects')], { dir });
-    assert.ok(refused.err.endsWith(`e.g. ltms pin ${quoted(all, 'win32')} --to ~/claude-pins\n`), refused.err.slice(-300));
+    assert.ok(refused.err.endsWith(`e.g. ltms pin ${quoted(all, 'win32')} --to ~/claude-pins --root ${quoted(join(dir, 'projects'), 'win32')}\n`), refused.err.slice(-300));
     // a ~, on its own and before a *
     const env = { ...process.env, ...homeEnv(dir) };
     for (const given of ['~/projects', '~/projects/C--t-app/*.jsonl']) {

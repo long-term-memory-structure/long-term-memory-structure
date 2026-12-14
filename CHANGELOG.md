@@ -18,7 +18,8 @@ does not have; until now they had run on Linux only. What ltms prints on Linux a
   server): a report made there by 0.3.0 or 0.3.1 can lack files. `ltms records` compares whole numbers too when it says that its file was replaced while it was read; it could miss that there.
 - `ltms pin`: the pin directory that a message gives as an example is one this pin can go into. In a second configuration directory, with the first one's pins in `~/claude-pins`, the command ltms
   printed was refused, and the refusal's example was the same command. The example is now the first of `~/claude-pins`, `~/claude-pins-2`, `~/claude-pins-3` and so on that is not there yet, is
-  empty, or holds this root's pins already: for that, pin reads the names in such a directory, and the first line of its `PINS.log`.
+  empty, or holds this root's pins already: for that, pin reads the names in such a directory, and the first line of its `PINS.log`. Where your home directory is itself inside what a pin directory
+  may not be in, or that cannot be told, `<dir>` stands in its place. And a command that pin's messages give has the `--root` that was given: without it the command was refused.
 - `ltms pin` into a directory on a file system that has no hard links (FAT, exFAT): stderr says that pin needs them, and where to pin. The failure at the lock named only its code, `EPERM` (on
   Windows `EISDIR`, "is a directory").
 - `ltms pin --help`: a lock whose pid another process has now counts as running, as the README says; the help said that such a lock is taken over, which it never was.
