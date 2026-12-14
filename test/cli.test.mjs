@@ -1612,7 +1612,7 @@ test("search, a file whose name is not UTF-8 in a directory named by a relative 
 });
 
 test('--help (S375): every line of prose in ltms --help and in each command\'s --help is at most 80 columns; a command to copy is kept whole', () => {
-  const COMMAND = /^ {2}(?:ltms|npx|mkdir|node|for|sed|cat|tail|\$s =) /;   // $s =: the skill's, for PowerShell (on Windows)
+  const COMMAND = WIN ? /^ {2}(?:ltms|npx|mkdir|node|for|sed|cat|tail|\$s =) / : /^ {2}(?:ltms|npx|mkdir|node|for|sed|cat|tail) /;   // $s =: the skill's line for PowerShell, on Windows alone
   const long = [];
   for (const args of [['--help'], ...['index', 'skeleton', 'stats', 'search', 'shapes', 'records', 'pin', 'skill'].map((c) => [c, '--help'])]) {
     const r = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' });

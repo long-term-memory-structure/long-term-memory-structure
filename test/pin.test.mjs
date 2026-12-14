@@ -163,10 +163,10 @@ function childPin(t, paths, step, rel, action, extra = {}) {
 }
 const KILL = "process.kill(process.pid, 'SIGKILL')";
 /** A child that killed itself at the step asked for: ended by the signal (on Windows, with exit status 1 and no signal),
- *  and with nothing of its result written. */
-const killed = (c, what) => assert.deepEqual({ status: c.status, signal: c.signal, out: c.stdout }, { ...endedBy('SIGKILL'), out: '' }, `${what ?? 'the child'}: ${c.stderr}`);
-/** A child ended by the signal it gave itself. */
-const endedItself = (c, sig, stderr, what = sig) => assert.deepEqual({ status: c.status, signal: c.signal }, endedBy(sig), `${what}: ${stderr}`);
+ *  with nothing of its result written, and no error on stderr: there an uncaught error ends a process the same way. */
+const killed = (c, what) => assert.deepEqual({ status: c.status, signal: c.signal, out: c.stdout, err: c.stderr }, { ...endedBy('SIGKILL'), out: '', err: '' }, what ?? 'the child');
+/** A child ended by the signal it gave itself, with no error on stderr. */
+const endedItself = (c, sig, stderr, what = sig) => assert.deepEqual({ status: c.status, signal: c.signal, err: stderr }, { ...endedBy(sig), err: '' }, what);
 /** The mode of a file or a directory the pin made, as this system shows it: on Windows every one that is not read-only. */
 const asShown = (mode) => (WIN ? 0o666 : mode);
 
@@ -4359,6 +4359,13 @@ const UNSHARE = (() => {
   return r.status === 0 ? false : 'unshare --pid cannot run here';
 })();
 
+/** 9e12 s since 1970 as a line of PINS.log writes it, by another road than the library's: it is 104,166,666 days and 57,600
+ *  s; 712 Gregorian cycles of 400 years (146,097 days each) are taken off, the rest read by a Date, and the 284,800 years
+ *  added back. */
+const FAR_MTIME = (() => {
+  const rest = new Date(((104_166_666 - 712 * 146_097) * 86_400 + 57_600) * 1000);
+  return `+${String(rest.getUTCFullYear() + 712 * 400).padStart(6, '0')}${rest.toISOString().slice(4, 19)}.000000000Z`;
+})();
 test('S368 A9: a source whose mtime lies past the range of a JavaScript Date is pinned like any other, with its mtime written in full, and the files after it in rel order are pinned too', async (ctx) => {
   const t = tree();
   try {
@@ -4367,19 +4374,28 @@ test('S368 A9: a source whose mtime lies past the range of a JavaScript Date is 
     // btrfs keeps such a time; GitHub's Linux and macOS machines clip it and its Windows ones refuse it: nothing to test there
     try { utimesSync(t.src(far), 9e12, 9e12); } catch { ctx.skip('the file system here refuses that mtime'); return; }
     if (statSync(t.src(far), { bigint: true }).mtimeNs !== 9_000_000_000_000_000_000_000n) { ctx.skip('the file system here does not keep that mtime'); return; }
-    // the date, by another road than the library's: 9e12 s is 104,166,666 days and 57,600 s; 712 Gregorian cycles of
-    // 400 years (146,097 days each) are taken off, the rest read by a Date, and the 284,800 years added back
-    const rest = new Date(((104_166_666 - 712 * 146_097) * 86_400 + 57_600) * 1000);
-    const iso = `+${String(rest.getUTCFullYear() + 712 * 400).padStart(6, '0')}${rest.toISOString().slice(4, 19)}.000000000Z`;
     const r = await pinPaths([t.root], t.opts());
     assert.equal(r.k, 'pinned');
     assert.deepEqual(r.failures, []);
     assert.equal(r.coverage.files.new, RELS.length + 1);
-    assert.equal(r.lines.find((l) => l.rel === far)?.mtime, iso);
+    assert.equal(r.lines.find((l) => l.rel === far)?.mtime, FAR_MTIME);
     assert.equal(readFileSync(t.pin(far), 'utf8'), 'invented output with a far mtime\n');
     const again = await pinPaths([t.root], t.opts());
     assert.deepEqual([again.coverage.files.unchanged, again.lines.length], [RELS.length + 1, 0], 'the next pin finds it unchanged by its size and mtime');
     checkClean(await checkPin(t.to));
+  } finally { t.clean(); }
+});
+
+test('S368 A9, on a disk that keeps no such time too (a stubbed lstat gives it): the source is pinned, its mtime in full in its line, and the next pin finds it unchanged', { skip: WIN && 'a copy cannot be given such a time on Windows (EINVAL), and no file there has it' }, () => {
+  const t = tree();
+  try {
+    const rel = `${P}/${SA}/tool-results/b000000001.txt`, src = t.src(rel);
+    const got = ranTo(childModule(`
+      const o = ${JSON.stringify(t.opts())}, r = await pinPaths([${JSON.stringify(t.root)}], o), again = await pinPaths([${JSON.stringify(t.root)}], o);
+      console.log(JSON.stringify([r.failures, r.coverage.files.new, r.lines.find((l) => l.rel === ${JSON.stringify(rel)})?.mtime, again.coverage.files.unchanged]));`, { patch: `
+      const lstat = fs.lstatSync;
+      fs.lstatSync = (p, o) => { const s = lstat(p, o); if (String(p) === ${JSON.stringify(src)} && o?.bigint) s.mtimeNs = 9_000_000_000_000_000_000_000n; return s; };` }));
+    assert.deepEqual(got, [[], RELS.length, FAR_MTIME, RELS.length]);
   } finally { t.clean(); }
 });
 
