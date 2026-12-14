@@ -824,6 +824,10 @@ const rm = (...dirs) => { for (const d of dirs) if (d) rmSync(d, { recursive: tr
 /** A folder of $CLAUDE_CONFIG_DIR/projects as a command names it: the projects directory quoted when it must be, the name
  *  after it bare; on Windows one quoted word, since PowerShell ends a word at its closing quote. */
 const inProjects = (config, name) => (WIN ? quotedWord(join(config, 'projects', name)) : `${sh(join(config, 'projects'))}/${name}`);
+/** The same in the home directory's .claude, where no $CLAUDE_CONFIG_DIR is set: under ~, which every shell here reads; on
+ *  Windows written out, since Git Bash's ~ can be another directory than Node's home. And the command that lists it. */
+const inHomeProjects = (home, name) => (WIN ? inProjects(join(home, '.claude'), name) : `~/.claude/projects/${name}`);
+const lsHomeProjects = (home) => (WIN ? `ls -l ${quotedWord(join(home, '.claude', 'projects'))}` : 'ls ~/.claude/projects');
 /** --kind as a command holds it for several kinds: one list; on Windows the option once for each kind (PowerShell reads a
  *  comma as a list of its own). */
 const kindsOf = (...kinds) => (WIN ? kinds.map((k) => `--kind ${k}`).join(' ') : `--kind ${kinds.join(',')}`);
@@ -1063,18 +1067,18 @@ test("command: no path: the next command with this directory's project folder (u
     delete env.CLAUDE_CONFIG_DIR;
     let r = ltms(['search', W], { cwd, env });
     assert.deepEqual([r.code, r.out], [2, '']);
-    assert.equal(r.err, `ltms search: no path given. Give the transcripts' folder or files after the query. This directory's project folder would be ~/.claude/projects/${name}, which does not exist; ls ~/.claude/projects lists the project folders: ltms search '${W}' ~/.claude/projects/<folder>\n`);
-    assert.equal(ltms(['search'], { cwd, env }).err, "ltms search: no query given. The query comes first, as one quoted argument, then the transcripts' folder or files: ltms search 'compaction summary' ~/.claude/projects/<project>\n");
+    assert.equal(r.err, `ltms search: no path given. Give the transcripts' folder or files after the query. This directory's project folder would be ${inHomeProjects(home, name)}, which does not exist; ${lsHomeProjects(home)} lists the project folders: ltms search '${W}' ${inHomeProjects(home, '<folder>')}\n`);
+    assert.equal(ltms(['search'], { cwd, env }).err, `ltms search: no query given. The query comes first, as one quoted argument, then the transcripts' folder or files: ltms search 'compaction summary' ${inHomeProjects(home, '<project>')}\n`);
     // the folder exists: its command, which runs
     mkdirSync(join(home, '.claude', 'projects', name), { recursive: true });
     writeFileSync(join(home, '.claude', 'projects', name, 's.jsonl'), session([[`${W} here`, X]], '2026-03-05T00:00:00.000Z'));
     r = ltms(['search', W], { cwd, env });
-    const command = `ltms search '${W}' ~/.claude/projects/${name}`;
-    assert.equal(r.err, `ltms search: no path given. Give the transcripts' folder or files after the query; this directory's project folder is ~/.claude/projects/${name}: ${command}\n`);
+    const command = `ltms search '${W}' ${inHomeProjects(home, name)}`;
+    assert.equal(r.err, `ltms search: no path given. Give the transcripts' folder or files after the query; this directory's project folder is ${inHomeProjects(home, name)}: ${command}\n`);
     const ran = runCommandLine(command, { cwd, env });
     assert.equal(ran.code, 0, ran.err);
     assert.equal(ran.lines[0].hits.turns, 1);
-    assert.equal(ltms(['search'], { cwd, env }).err, `ltms search: no query given. The query comes first, as one quoted argument, then the transcripts' folder or files: ltms search 'compaction summary' ~/.claude/projects/${name}\n`);
+    assert.equal(ltms(['search'], { cwd, env }).err, `ltms search: no query given. The query comes first, as one quoted argument, then the transcripts' folder or files: ltms search 'compaction summary' ${inHomeProjects(home, name)}\n`);
     // $CLAUDE_CONFIG_DIR, when set, holds the projects
     mkdirSync(join(config, 'projects', name), { recursive: true });
     r = ltms(['search', W], { cwd, env: { ...env, CLAUDE_CONFIG_DIR: config } });
@@ -1086,9 +1090,9 @@ test("command: no path: the next command with this directory's project folder (u
     mkdirSync(long);
     assert.deepEqual([at200.replace(/[^A-Za-z0-9]/g, '-').length, long.replace(/[^A-Za-z0-9]/g, '-').length], [200, 201]);
     r = ltms(['search', W], { cwd: at200, env });
-    assert.ok(r.err.includes(`This directory's project folder would be ~/.claude/projects/${at200.replace(/[^A-Za-z0-9]/g, '-')}, which does not exist;`), r.err);
+    assert.ok(r.err.includes(`This directory's project folder would be ${inHomeProjects(home, at200.replace(/[^A-Za-z0-9]/g, '-'))}, which does not exist;`), r.err);
     r = ltms(['search', W], { cwd: long, env });
-    assert.equal(r.err, `ltms search: no path given. Give the transcripts' folder or files after the query. This directory's path is longer than 200 characters, so Claude Code cuts its folder's name and adds a hash: find the folder with ls ~/.claude/projects, then run ltms search '${W}' ~/.claude/projects/<folder>\n`);
+    assert.equal(r.err, `ltms search: no path given. Give the transcripts' folder or files after the query. This directory's path is longer than 200 characters, so Claude Code cuts its folder's name and adds a hash: find the folder with ${lsHomeProjects(home)}, then run ltms search '${W}' ${inHomeProjects(home, '<folder>')}\n`);
   } finally { rm(home, cwd, config); }
 });
 
@@ -1781,7 +1785,7 @@ test("command: no path: the project folder writes a '.' of the directory's path 
     delete env.CLAUDE_CONFIG_DIR;
     const name = cwd.replace(/[^A-Za-z0-9]/g, '-');
     assert.ok(name.includes('-app') && !name.includes('.'));
-    assert.match(ltms(['search', 'zqvword'], { cwd, env }).err, new RegExp(`projects/${name}, which does not exist`));
+    assert.ok(ltms(['search', 'zqvword'], { cwd, env }).err.includes(`project folder would be ${inHomeProjects(base, name)}, which does not exist`));
   } finally { rm(base); }
 });
 
@@ -1940,8 +1944,8 @@ test('command: the commands a message builds put -- before a query or a path tha
     mkdirSync(join(home, '.claude', 'projects', name), { recursive: true });
     writeFileSync(join(home, '.claude', 'projects', name, 's.jsonl'), sessionWith([['a -zqvdash here', 'x']]));
     const noPath = ltms(['search', '--', '-zqvdash'], { cwd: base, env });
-    const command = `ltms search ${DASH} '-zqvdash' ~/.claude/projects/${name}`;
-    assert.equal(noPath.err, `ltms search: no path given. Give the transcripts' folder or files after the query; this directory's project folder is ~/.claude/projects/${name}: ${command}\n`);
+    const command = `ltms search ${DASH} '-zqvdash' ${inHomeProjects(home, name)}`;
+    assert.equal(noPath.err, `ltms search: no path given. Give the transcripts' folder or files after the query; this directory's project folder is ${inHomeProjects(home, name)}: ${command}\n`);
     const r = runCommandLine(command, { cwd: base, env });
     assert.deepEqual([r.code, r.lines[0].hits.turns], [0, 1], r.err);
   } finally { rm(base, home); }

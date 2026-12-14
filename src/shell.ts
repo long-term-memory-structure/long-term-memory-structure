@@ -10,7 +10,7 @@
 
 import { readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 
 const cp = (...c: number[]): string => String.fromCodePoint(...c);
 /** A backslash, built, as in cli.ts. */
@@ -69,13 +69,25 @@ const fromHere = (p: string): string => (p.startsWith('-') ? `.${BS}${p}` : p);
 export const windowsPath = (p: string): string => quoted(fromHere(p), 'win32');
 export const literalPath = (p: string): string => `-LiteralPath ${forPowerShell(fromHere(p))}`;
 
-/** A path as it was meant, where the shell left a part of it to the program. On Windows, a ~ that starts it (alone, or
- *  before a separator) is the home directory: Git Bash writes that itself, but cmd.exe, Windows PowerShell, and
- *  PowerShell before 7.5 hand the ~ on, and a pin --to ~/claude-pins would go into a new directory named ~. */
+/** A ~ that starts a path: alone, or before a separator. */
+const TILDE = /^~(?:[\\/]|$)/;
+
+/** A path as it was meant, where the shell left a part of it to the program. On Windows, a ~ that starts it is the home
+ *  directory: Git Bash writes that itself, but cmd.exe, Windows PowerShell, and PowerShell before 7.5 hand the ~ on, and a
+ *  pin --to ~/claude-pins would go into a new directory named ~. And a drive given alone (C:), its current directory there,
+ *  is written C:., since a name joined to C: is one in the drive's root. */
 export function givenPath(p: string, platform: string = process.platform): string {
-  if (platform !== 'win32' || !/^~(?:[\\/]|$)/.test(p)) return p;
-  return join(homedir(), p.slice(2));
+  if (platform !== 'win32') return p;
+  if (/^[A-Za-z]:$/.test(p)) return `${p}.`;
+  return TILDE.test(p) ? join(homedir(), p.slice(2)) : p;
 }
+
+/** A path that ltms has joined itself, to be printed or given in a command. join takes off a ./ that starts a path: on
+ *  Windows a ~ that starts it then, a directory's own name, gets its ./ again, without which givenPath would read it back as
+ *  the home directory. */
+export const literalTilde = (p: string, platform: string = process.platform): string => (platform === 'win32' && TILDE.test(p) ? `.${sep}${p}` : p);
+/** The path of a name in a directory, so written. */
+export const pathIn = (dir: string, name: string, platform: string = process.platform): string => literalTilde(join(dir, name), platform);
 
 /** The paths given, each by givenPath. On Windows, where only Git Bash does so itself, a path whose last part holds * or
  *  ? (no name there can) stands for the names in its directory which that part matches, sorted: * is any characters, ?
@@ -85,7 +97,7 @@ export function givenPaths(paths: readonly string[], platform: string = process.
   if (platform !== 'win32') return [...paths];
   return paths.flatMap((given) => {
     const p = givenPath(given, platform);
-    const at = Math.max(p.lastIndexOf('/'), p.lastIndexOf(BS)) + 1, dir = p.slice(0, at), last = p.slice(at);
+    const at = Math.max(p.lastIndexOf('/'), p.lastIndexOf(BS), /^[A-Za-z]:/.test(p) ? 1 : -1) + 1, dir = p.slice(0, at), last = p.slice(at);
     if (!/[*?]/.test(last)) return [p];
     const literal = (c: string): string => c.replace(/[\\^$.+()|[\]{}]/, `${BS}$&`);
     const part = new RegExp(`^${[...last].map((c) => (c === '*' ? '.*' : c === '?' ? '.' : literal(c))).join('')}$`, 'isu');

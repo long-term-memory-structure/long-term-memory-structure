@@ -33,7 +33,7 @@ import type { SearchCounts, SearchKind, SearchNotSearched, SearchQuery, SearchRe
 import { indexTranscript } from './session.js';
 import { checkPin, claudeConfigDir, isSweepShaped, pinPaths, projectPinReaches } from './pin.js';
 import type { PinCheckDone, PinCoverage, PinDone, PinLogLine, PinRefusal } from './pin.js';
-import { dashFor as dashAmong, forPowerShell, givenPath, givenPaths, literalPath, quoted as quotedWord, readAlike, shellWord as wordOf, windowsPath } from './shell.js';
+import { dashFor as dashAmong, forPowerShell, givenPath, givenPaths, literalPath, literalTilde, pathIn, quoted as quotedWord, readAlike, shellWord as wordOf, windowsPath } from './shell.js';
 import { applyAllow, inapplicableSubKinds, buildReport, checkReport, collectFiles, listBytes, loadVocabulary, readShapes, reviewLines, reviewTotals, shapesLanguage, writeReport, ShapesUsageError, SHAPES_FLOOR, SHAPES_MAX_LINE, SHAPES_MIN_FLOOR, SHAPES_NAMES_PER_PATH } from './shapes.js';
 import type { ByteDirent, ShapesProblem, ShapesVocabulary } from './shapes.js';
 import { writeRecords, RecordsLineTooLong, RECORD_KINDS } from './records.js';
@@ -950,7 +950,11 @@ or a directory could not be read or was too large, 2 on a usage error.
 `);
 
 interface SearchSetup {
-  query: string; paths: string[]; kinds: Set<SearchKind>; kindsGiven: boolean;
+  query: string;
+  /** The files and folders to read, and the paths as they were given: on Windows one * stands for many (givenPaths), and a
+   *  printed command gives it back, not the names it matched, which can be more than a command line takes there. */
+  paths: string[]; given: string[];
+  kinds: Set<SearchKind>; kindsGiven: boolean;
   substring: boolean; max: number; skip: number; count: boolean; oldest: boolean;
   /** Keep and use sieves: --cache, or LTMS_CACHE=1, and no --no-cache. */
   cache: boolean;
@@ -964,10 +968,10 @@ const quoted = (s: string): string => quotedWord(s);
 const shellWord = (s: string): string => wordOf(s);
 const dashFor = (words: string[]): string => dashAmong(words);
 /** The search command for these settings, with `extra` options, the query quoted, and the paths given (or `paths`). */
-function searchCommand(s: SearchSetup, extra: string, paths: string[] = s.paths): string {
-  const given = SEARCH_KINDS.filter((k) => s.kinds.has(k));
+function searchCommand(s: SearchSetup, extra: string, paths: string[] = s.given): string {
+  const searched = SEARCH_KINDS.filter((k) => s.kinds.has(k));
   // on Windows --kind once for each kind: PowerShell reads a comma as a list, and hands it to ltms as one word with blanks
-  const kinds = !s.kindsGiven ? '' : given.length === SEARCH_KINDS.length ? ' --kind all' : WIN ? given.map((k) => ` --kind ${k}`).join('') : ` --kind ${given.join(',')}`;
+  const kinds = !s.kindsGiven ? '' : searched.length === SEARCH_KINDS.length ? ' --kind all' : WIN ? searched.map((k) => ` --kind ${k}`).join('') : ` --kind ${searched.join(',')}`;
   const dash = dashFor([s.query, ...paths]);
   return `ltms search${s.substring ? ' --substring' : ''}${kinds}${s.oldest ? ' --oldest' : ''}${extra}${dash} ${quoted(s.query)} ${paths.map(shellWord).join(' ')}`.trimEnd();
 }
@@ -977,11 +981,12 @@ const listed = (xs: string[], and = 'and'): string => (xs.length < 2 ? xs.join('
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 /** <config>/projects, where <config> is $CLAUDE_CONFIG_DIR or ~/.claude: as a command line writes it, and as a path; and
- *  a folder in it as a command line writes it (on Windows one quoted word: PowerShell ends a word at its closing quote). */
+ *  a folder in it as a command line writes it. On Windows the path is written out, in one quoted word: Git Bash's ~ can be
+ *  another directory than Node's home (a home on a network drive), and PowerShell ends a word at its closing quote. */
 function projectsDir(): { base: string; raw: string; folderIn: (name: string) => string } {
   const config = claudeConfigDir();   // the rule's one copy, in pin.ts
-  const raw = join(config.path, 'projects'), base = config.fromEnv ? shellWord(raw) : '~/.claude/projects';
-  return { base, raw, folderIn: (name) => (WIN && config.fromEnv ? quoted(`${raw}${sep}${name}`) : `${base}/${name}`) };
+  const raw = pathIn(config.path, 'projects'), base = config.fromEnv || WIN ? shellWord(raw) : '~/.claude/projects';
+  return { base, raw, folderIn: (name) => (WIN ? quoted(`${raw}${sep}${name}`) : `${base}/${name}`) };
 }
 /** The current directory's project folder, by Claude Code's rule: under <config>/projects, the directory's path with
  *  every UTF-16 unit outside A-Z, a-z and 0-9 written as '-'. A name longer than 200 characters is cut and given a
@@ -1003,7 +1008,7 @@ const projectsDash = (): string => dashFor([projectsDir().raw]);
 function noPathMessage(cmd: 'search' | 'index', query?: string): string {
   const p = projectFolder(), { base, raw, folderIn } = projectsDir(), lead = projectsDash();
   const words = query === undefined ? [] : [query];
-  const run = `ltms ${cmd}${dashFor(words) || lead}${words.map((w) => ` ${quoted(w)}`).join('')}`, ls = WIN && claudeConfigDir().fromEnv ? `ls -l ${windowsPath(raw)}` : `ls${lead} ${base}`;   // on Windows -l: PowerShell's -LiteralPath
+  const run = `ltms ${cmd}${dashFor(words) || lead}${words.map((w) => ` ${quoted(w)}`).join('')}`, ls = WIN ? `ls -l ${windowsPath(raw)}` : `ls${lead} ${base}`;   // on Windows -l: PowerShell's -LiteralPath
   const head = `ltms ${cmd}: no path given. Give the transcripts' folder or files${query === undefined ? '' : ' after the query'}`;
   if (!p) return `${head}. The current directory no longer exists, so its project folder cannot be named; ${ls} lists the project folders: ${run} ${folderIn('<folder>')}`;
   if (p.long) return `${head}. This directory's path is longer than 200 characters, so Claude Code cuts its folder's name and adds a hash: find the folder with ${ls}, then run ${run} ${folderIn('<folder>')}`;
@@ -1015,20 +1020,22 @@ function noPathMessage(cmd: 'search' | 'index', query?: string): string {
 function missing(path: string): boolean {
   try { statSync(path); return false; } catch (e) { const c = (e as NodeJS.ErrnoException)?.code; return c === 'ENOENT' || c === 'ENOTDIR'; }
 }
+/** An argument, as it was given, that names something as a path: on Windows also by the ~ or the * in it (givenPaths). */
+const namesPath = (s: string): boolean => givenPaths([s]).some((p) => !missing(p));
 const looksLikePath = (s: string): boolean => /[\\/]/.test(s) || s.endsWith('.jsonl') || s === '.' || s === '..';
 /** A missing path argument shaped like a word: no / and not ending in .jsonl. */
-const wordNotPath = (s: string): boolean => !/[\\/]/.test(s) && !s.endsWith('.jsonl') && missing(s);
+const wordNotPath = (s: string): boolean => !/[\\/]/.test(s) && !s.endsWith('.jsonl') && !namesPath(s);
 
 /** The query names an existing path, and looks like one: it holds a / or ends in .jsonl, or is . or .. */
-const queryNamesPath = (query: string): boolean => looksLikePath(query) && !missing(query);
-/** The query and the paths in the wrong order: a path argument names nothing and looks like a word; or the query names
- *  an existing path (queryNamesPath) and no path argument names one, so the query was left out. Null when neither: a
- *  query that names a path, with a path argument that exists, is searched (with a notice). */
+const queryNamesPath = (query: string): boolean => looksLikePath(query) && namesPath(query);
+/** The query and the paths (as they were given) in the wrong order: a path argument names nothing and looks like a word;
+ *  or the query names an existing path (queryNamesPath) and no path argument names one, so the query was left out. Null
+ *  when neither: a query that names a path, with a path argument that exists, is searched (with a notice). */
 function misorder(query: string, paths: string[]): string | null {
   const queryIsPath = queryNamesPath(query);
   const words = paths.filter(wordNotPath);
-  if (!words.length && !(queryIsPath && paths.every(missing))) return null;
-  const given = `Read as the query: '${query}'${queryIsPath ? ', which is an existing path' : ''}; as paths: ${paths.length ? paths.map((p) => `'${p}'${words.includes(p) ? ' (no such file or directory)' : ''}`).join(', ') : 'none'}.`;
+  if (!words.length && !(queryIsPath && !paths.some(namesPath))) return null;
+  const given = `Read as the query: '${query}'${!queryIsPath ? '' : missing(query) ? ', which names an existing path' : ', which is an existing path'}; as paths: ${paths.length ? paths.map((p) => `'${p}'${words.includes(p) ? ' (no such file or directory)' : ''}`).join(', ') : 'none'}.`;
   const intended = [...(queryIsPath ? [] : [query]), ...words];
   const rest = [...(queryIsPath ? [query] : []), ...paths.filter((p) => !words.includes(p))];
   const example = `ltms search${dashFor([intended.join(' '), ...rest])} ${intended.length ? quoted(intended.join(' ')) : "'<query>'"} ${rest.length ? rest.map(shellWord).join(' ') : '<path>...'}`;
@@ -1098,23 +1105,23 @@ function readSearchArgs(args: string[]): SearchSetup | number {
     const p = projectFolder(), folder = p && !p.long && isDirectory(p.real) ? p.folder : projectsDir().folderIn('<project>');
     return usage(`no query given. The query comes first, as one quoted argument, then the transcripts' folder or files: ltms search${projectsDash()} 'compaction summary' ${folder}`);
   }
-  const [query, ...given] = positional, paths = givenPaths(given);
-  const wrong = misorder(query, paths);
+  const [query, ...given] = positional;
+  const wrong = misorder(query, given);
   if (wrong) { err(wrong); return 2; }
-  if (!paths.length) { err(noPathMessage('search', query)); return 2; }
+  if (!given.length) { err(noPathMessage('search', query)); return 2; }
   if (cacheFlag !== null) cache = cacheFlag;
   // a value read as neither on nor off is said, not passed over (S366 review B8)
   else if (envCache !== undefined && envCache !== '' && envCache !== '0' && envCache !== '1') {
     err(`ltms search: notice: LTMS_CACHE is ${JSON.stringify(envCache.slice(0, 40))}, not 1 or 0: no sieve is kept or used (LTMS_CACHE=1 keeps and uses them).`);
   }
-  return { query, paths, kinds: kindsGiven ? kinds : new Set(SEARCH_DEFAULT_KINDS), kindsGiven, substring, max, skip, count, oldest, cache, queryIsPath: queryNamesPath(query) };
+  return { query, paths: givenPaths(given), given, kinds: kindsGiven ? kinds : new Set(SEARCH_DEFAULT_KINDS), kindsGiven, substring, max, skip, count, oldest, cache, queryIsPath: queryNamesPath(query) };
 }
 
 /** The notices about the query, before the scan: terms dropped, an unclosed quote, the scripts whose words this search
  *  can miss (with the --substring command), and a Segmenter without dictionaries. */
 function searchNotices(q: SearchQuery, s: SearchSetup): string[] {
   const notes: string[] = [];
-  if (s.queryIsPath) notes.push(`ltms search: notice: the query '${s.query}' is also an existing path; it is searched for, in the paths after it. If it was meant as a path, the query comes first: ltms search${dashFor([s.query, ...s.paths])} '<query>' ${[s.query, ...s.paths].map(shellWord).join(' ')}`);
+  if (s.queryIsPath) notes.push(`ltms search: notice: the query '${s.query}' ${missing(s.query) ? 'also names' : 'is also'} an existing path; it is searched for, in the paths after it. If it was meant as a path, the query comes first: ltms search${dashFor([s.query, ...s.given])} '<query>' ${[s.query, ...s.given].map(shellWord).join(' ')}`);
   for (const d of q.dropped) notes.push(`ltms search: notice: the query's term '${d}' has no letter or digit, so it is left out.`);
   if (q.unbalanced) notes.push(`ltms search: notice: a quote in the query '${s.query}' is not closed, so its phrase runs to the end of the query.`);
   const termsIn = (scripts: string[]) => q.terms.filter((t) => t.gapScripts.some((x) => scripts.includes(x)));
@@ -1290,12 +1297,12 @@ function walkPaths(wk: Walker, paths: string[], classify = false): SearchWalk {
           const key = `${here}/${e.name.toString('hex')}`;
           if (notUtf8.has(key)) continue;   // reached again through another argument: reported and counted once
           notUtf8.add(key);
-          const what = isDir ? `the directory '${join(d, escapedName(e.name))}'` : `'${join(d, escapedName(e.name))}'`;
+          const what = isDir ? `the directory '${pathIn(d, escapedName(e.name))}'` : `'${pathIn(d, escapedName(e.name))}'`;
           err(`ltms ${wk.cmd}: cannot read ${what} (the bytes of its name that are not printable ASCII written as ${BS}xHH): its name is not valid UTF-8, and ltms reads paths as text, so ${isDir ? 'the files under it are' : 'it is'} not ${wk.done}. Give it a UTF-8 name to ${wk.cmd} it; ${showsNames(d)}.`);
           failed++;
           continue;
         }
-        const full = join(d, name);
+        const full = pathIn(d, name);
         if (e.isSymbolicLink()) {
           met++; links.add(`${here}/${name}`);
           // a link is not followed: in a session's own directory, or as a session's directory, its agents are not known
@@ -1399,7 +1406,7 @@ function searchRun(args: string[]): number {
   const q = parseSearchQuery(s.query, { mode: s.substring ? 'substring' : 'words', segmenter: support.segmenter ?? 'no-dictionary' });
   if (!q.terms.length) {
     const why = q.dropped.length === 0 ? 'it is empty' : q.dropped.length === 1 ? 'it has no letter or digit' : 'none of its terms has a letter or digit';
-    err(`ltms search: the query '${s.query}' has no word to search: ${why}. Give words, e.g. ltms search${dashFor(s.paths)} 'compaction summary' ${s.paths.map(shellWord).join(' ')}`);
+    err(`ltms search: the query '${s.query}' has no word to search: ${why}. Give words, e.g. ltms search${dashFor(s.given)} 'compaction summary' ${s.given.map(shellWord).join(' ')}`);
     return 2;
   }
   for (const n of searchNotices(q, s)) err(n);
@@ -1667,9 +1674,10 @@ Exit status: 0 when every file was read, 1 when a file or a directory could
 not be read or was too large, 2 on a usage error.
 `);
 
-interface IndexSetup { paths: string[]; max: number; skip: number; oldest: boolean }
+/** `paths` and `given` as search's. */
+interface IndexSetup { paths: string[]; given: string[]; max: number; skip: number; oldest: boolean }
 /** The index command for these settings, with `extra` options and the paths given (or `paths`). */
-function indexCommand(s: IndexSetup, extra: string, paths: string[] = s.paths): string {
+function indexCommand(s: IndexSetup, extra: string, paths: string[] = s.given): string {
   return `ltms index${s.oldest ? ' --oldest' : ''}${extra}${dashFor(paths)} ${paths.map(shellWord).join(' ')}`.trimEnd();
 }
 
@@ -1701,7 +1709,7 @@ function readIndexArgs(args: string[]): IndexSetup | number {
     return usage(`unknown option '${a}'. The options are --max <n>, --skip <n> and --oldest; put -- before a path that starts with '-'.`);
   }
   if (!paths.length) { err(noPathMessage('index')); return 2; }
-  return { paths: givenPaths(paths), max, skip, oldest };
+  return { paths: givenPaths(paths), given: paths, max, skip, oldest };
 }
 
 /** index, with an internal error outside any one file reported by its kind and its place, never its message. */
@@ -1798,12 +1806,12 @@ function indexRun(args: string[]): number {
 
 /** The command that installs the skill: under $CLAUDE_CONFIG_DIR when it is set, else ~/.claude; npx -y, since without
  *  it npx writes its install prompt into the file; a temporary file, so a run that fails leaves the old copy whole. On
- *  Windows it is for Git Bash (a file's path there is one quoted word, as in every command). */
+ *  Windows it is for Git Bash, with each path written out in one quoted word, as in every command (projectsDir). */
 function skillInstallLine(): string {
   const config = claudeConfigDir(), minor = readVersion().split('.').slice(0, 2).join('.');
-  const raw = join(config.path, 'skills', 'ltms'), dir = config.fromEnv ? shellWord(raw) : '~/.claude/skills/ltms';
+  const raw = pathIn(config.path, join('skills', 'ltms')), dir = config.fromEnv || WIN ? shellWord(raw) : '~/.claude/skills/ltms';
   const dash = config.fromEnv && raw.startsWith('-') ? ' --' : '';
-  const file = (name: string): string => (WIN && config.fromEnv ? quoted(join(raw, name)) : `${dir}/${name}`);
+  const file = (name: string): string => (WIN ? quoted(`${raw}${sep}${name}`) : `${dir}/${name}`);
   return `mkdir -p${dash} ${dir} && npx -y long-term-memory-structure@${minor} skill > ${file('SKILL.md.tmp')} && mv${dash} ${file('SKILL.md.tmp')} ${file('SKILL.md')}`;
 }
 /** The same for PowerShell, 5.1 too: it has no && there, its > writes UTF-16, and Set-Content would end the lines in CR LF.
@@ -2016,7 +2024,7 @@ that is not a pin.
 `);
 
 /** pin's arguments, read as cli.ts reads skeleton's: --help and --version anywhere before --, and -- ends the options. */
-interface PinArgs { k: 'args'; paths: string[]; to?: string; root?: string; check?: string; fromHook: boolean; list: boolean; rehash: boolean }
+interface PinArgs { k: 'args'; paths: string[]; /** the paths as they were given (SearchSetup) */ given: string[]; to?: string; root?: string; check?: string; fromHook: boolean; list: boolean; rehash: boolean }
 type PinArgsRead = PinArgs | { k: 'usage'; message: string } | { k: 'help' } | { k: 'version' };
 const PIN_VALUE_OPTIONS = ['--to', '--root', '--check'] as const;
 type PinValueOption = typeof PIN_VALUE_OPTIONS[number];
@@ -2026,12 +2034,12 @@ const PIN_OPTIONS = '--to, --root, --from-hook, --check, --list, --rehash, --hel
 const q = quoted;
 
 function readPinArgs(argv: string[]): PinArgsRead {
-  const a: PinArgs = { k: 'args', paths: [], fromHook: false, list: false, rehash: false };
+  const a: PinArgs = { k: 'args', paths: [], given: [], fromHook: false, list: false, rehash: false };
   const usage = (message: string): PinArgsRead => ({ k: 'usage', message });
   let ended = false;
   for (let n = 0; n < argv.length; n++) {
     const x = argv[n];
-    if (ended || !x.startsWith('-')) { a.paths.push(x); continue; }
+    if (ended || !x.startsWith('-')) { a.given.push(x); continue; }
     if (x === '--') { ended = true; continue; }
     if (x === '--help' || x === '-h') return { k: 'help' };
     if (x === '--version' || x === '-v') return { k: 'version' };
@@ -2054,7 +2062,7 @@ function readPinArgs(argv: string[]): PinArgsRead {
     if (before !== undefined) return usage(`${name} is given twice ('${before}' and '${value}'): give it once.`);
     a[key] = givenPath(value);
   }
-  a.paths = givenPaths(a.paths);
+  a.paths = givenPaths(a.given);
   return a;
 }
 
@@ -2114,9 +2122,10 @@ const inPowerShell = (file: string, n: number): string => (WIN ? ` (in PowerShel
 /** Who may read a file: its mode and owner; on Windows, which has neither, its access list. */
 const accessTo = (file: string): string => (WIN ? `See who may read it: icacls ${windowsPath(file)}` : `See its mode and owner: ls -l ${q(file)}`);
 
-/** The next command after a refusal, from its reason and the arguments as given. */
-function pinNext(r: PinRefusal, a: PinArgs, paths: string[], root: string): string {
-  const given = paths.map(q).join(' ');
+/** The next command after a refusal, from its reason and the arguments: the paths read (the hook's, under --from-hook), and
+ *  the same as they were given. */
+function pinNext(r: PinRefusal, a: PinArgs, paths: string[], asGiven: string[], root: string): string {
+  const given = asGiven.map(q).join(' ');
   const elsewhere = `Choose a directory outside it, e.g. ltms pin ${given} --to ~/claude-pins`;
   switch (r.reason) {
     case 'to-inside-config': return elsewhere;
@@ -2144,7 +2153,7 @@ function pinNext(r: PinRefusal, a: PinArgs, paths: string[], root: string): stri
       // cannot be read (pin opens it before it counts its names) too: ls shows its mode and owner, where head would
       // meet the same refusal. A log with another name (a hard link) is the same file under that name, wherever it
       // is: find names them
-      const log = join(a.to!, 'PINS.log');
+      const log = pathIn(a.to!, 'PINS.log');
       let kind: 'file' | 'named' | 'unreadable' | 'other' = 'other';
       try { const s = lstatSync(log); kind = !s.isFile() ? 'other' : !readable(log) ? 'unreadable' : s.nlink > 1 ? 'named' : 'file'; } catch { /* gone since */ }
       const elsewhereToo = 'to start a pin elsewhere, give another --to.';
@@ -2153,12 +2162,12 @@ function pinNext(r: PinRefusal, a: PinArgs, paths: string[], root: string): stri
           : kind === 'unreadable' ? `${accessTo(log)}; ${elsewhereToo}`
             : `See what it is: ls -l ${q(log)}; ${elsewhereToo}`;
     }
-    case 'to-holds-files': return `Pin into a directory of its own, e.g. ltms pin ${given} --to ${q(join(a.to!, 'claude-pins'))}; what it holds now: ls -A ${q(a.to!)}${WIN ? ` (in PowerShell: ls -Force ${literalPath(a.to!)})` : ''}`;
+    case 'to-holds-files': return `Pin into a directory of its own, e.g. ltms pin ${given} --to ${q(pathIn(a.to!, 'claude-pins'))}; what it holds now: ls -A ${q(a.to!)}${WIN ? ` (in PowerShell: ls -Force ${literalPath(a.to!)})` : ''}`;
     case 'not-a-pin': {
       // a PINS.log that is there is looked at with ls, which reads nothing through it: one that is not a regular file (a
       // link, a FIFO, a directory) for what it is, a regular file the check could not read for its mode and owner. The
       // directory given is the pin, so it is not sent elsewhere
-      const log = join(a.check!, 'PINS.log');
+      const log = pathIn(a.check!, 'PINS.log');
       let there: 'file' | 'other' | null = null;
       try { there = lstatSync(log).isFile() ? 'file' : 'other'; } catch { /* no PINS.log: the directory given is not a pin */ }
       return there === 'other' ? `See what it is: ls -l ${q(log)}`
@@ -2199,7 +2208,7 @@ function ago(iso: string | null): string {
   return min < 120 ? `${min} min ago` : min < 2880 ? `${Math.round(min / 60)} h ago` : `${Math.round(min / 1440)} days ago`;
 }
 
-function printPinned(r: PinDone, a: PinArgs, paths: string[], root: string): number {
+function printPinned(r: PinDone, a: PinArgs, asGiven: string[], root: string): number {
   const c = r.coverage, f = c.files;
   out(jsonLine(coverageLine(c)) + r.failures.map((x) => jsonLine({ k: 'failure', path: x.path, rel: x.rel, op: x.op, code: x.code })).join('')
     + (a.list ? r.lines.filter((l) => l.rel !== undefined).map((l) => jsonLine(listLine(l))).join('') : ''));
@@ -2214,7 +2223,7 @@ function printPinned(r: PinDone, a: PinArgs, paths: string[], root: string): num
   }
   if (f.seen === 0) {
     const s = c.skipped;
-    err(`ltms pin: nothing to pin under ${paths.map(q).join(', ')}: no file there is of a transcript's shape (<name>.jsonl and <name>.jsonl.superseded-* in a project directory, and the files under a session's subagents/, tool-results/, workflows/ and mcp-tasks/); passed over: ${plural(s.notSessionShaped, 'other file', 'other files')}, ${plural(s.symlinks, 'symbolic link', 'symbolic links')}, ${plural(s.memory, 'memory/ directory', 'memory/ directories')} and ${plural(s.git, '.git directory', '.git directories')}. Pin a project directory under the root, e.g. ltms pin ${q(root)} --to ${q(a.to!)}`);
+    err(`ltms pin: nothing to pin under ${asGiven.map(q).join(', ')}: no file there is of a transcript's shape (<name>.jsonl and <name>.jsonl.superseded-* in a project directory, and the files under a session's subagents/, tool-results/, workflows/ and mcp-tasks/); passed over: ${plural(s.notSessionShaped, 'other file', 'other files')}, ${plural(s.symlinks, 'symbolic link', 'symbolic links')}, ${plural(s.memory, 'memory/ directory', 'memory/ directories')} and ${plural(s.git, '.git directory', '.git directories')}. Pin a project directory under the root, e.g. ltms pin ${q(root)} --to ${q(a.to!)}`);
   }
   return r.interrupted !== null ? 1 : 0;
 }
@@ -2309,33 +2318,33 @@ async function pinMain(argv: string[]): Promise<number> {
   if (a.k === 'version') return printVersion();
   if (a.k === 'usage') { err(`ltms pin: ${a.message}`); return 2; }
   const config = claudeConfigDir().path;   // the rule's one copy, in pin.ts
-  const root = a.root ?? join(config, 'projects');
+  const root = a.root ?? pathIn(config, 'projects');
   if (a.check !== undefined) {
-    const extra = [...a.paths.map(q), ...(a.to === undefined ? [] : [`--to ${q(a.to)}`]), ...(a.fromHook ? ['--from-hook'] : []), ...(a.list ? ['--list'] : []), ...(a.rehash ? ['--rehash'] : [])];
+    const extra = [...a.given.map(q), ...(a.to === undefined ? [] : [`--to ${q(a.to)}`]), ...(a.fromHook ? ['--from-hook'] : []), ...(a.list ? ['--list'] : []), ...(a.rehash ? ['--rehash'] : [])];
     if (extra.length) { err(`ltms pin: --check reads a pin and takes only --root besides it, and ${extra.join(', ')} ${extra.length === 1 ? 'was' : 'were'} given too. To check: ltms pin --check ${q(a.check)}`); return 2; }
     const r = await checkPin(a.check, a.root === undefined ? {} : { root: a.root });
-    if (r.k === 'refused') { err(`ltms pin: ${r.message} ${pinNext(r, a, [], root)}`); return 2; }
+    if (r.k === 'refused') { err(`ltms pin: ${r.message} ${pinNext(r, a, [], [], root)}`); return 2; }
     if (r.k === 'busy') { err(`ltms pin: ${r.message}`); return 1; }
     return printChecked(r);
   }
-  if (a.fromHook && a.paths.length) { err(`ltms pin: --from-hook takes the path from the hook's JSON, so it takes no paths, and ${a.paths.map(q).join(', ')} ${a.paths.length === 1 ? 'was' : 'were'} given. In a hook: ltms pin --from-hook --to ${a.to === undefined ? '<dir>' : q(a.to)}`); return 2; }
+  if (a.fromHook && a.paths.length) { err(`ltms pin: --from-hook takes the path from the hook's JSON, so it takes no paths, and ${a.given.map(q).join(', ')} ${a.given.length === 1 ? 'was' : 'were'} given. In a hook: ltms pin --from-hook --to ${a.to === undefined ? '<dir>' : q(a.to)}`); return 2; }
   if (a.to === undefined) {
-    const what = a.fromHook ? '--from-hook' : a.paths.length ? a.paths.map(q).join(' ') : q(root);
+    const what = a.fromHook ? '--from-hook' : a.given.length ? a.given.map(q).join(' ') : q(root);
     err(`ltms pin: ${a.paths.length || a.fromHook ? 'no --to' : 'no paths and no --to'}: name the directory to write the copies into, outside Claude Code's config directory ${q(config)}, e.g. ltms pin ${what} --to ~/claude-pins`);
     return 2;
   }
-  let paths = a.paths;
+  let paths = a.paths, asGiven = a.given;
   if (a.fromHook) {
     const h = await readHook(a.to, root);
     if (h.k === 'usage') { err(`ltms pin: ${h.message}`); return 2; }
     err(`ltms pin: --from-hook: the hook names ${q(h.transcript)}, so the path to pin is its directory ${q(h.project)}.`);
-    paths = [h.project];
+    paths = asGiven = [h.project];
   }
   if (!paths.length) { err(`ltms pin: no paths: give the directories or files to pin, under the root ${q(root)}, e.g. ltms pin ${q(root)} --to ${q(a.to)}; in a hook, ltms pin --from-hook --to ${q(a.to)}`); return 2; }
   const r = await pinPaths(paths, { to: a.to, root, configDir: config, rehash: a.rehash });
-  if (r.k === 'refused') { err(`ltms pin: ${r.message} ${pinNext(r, a, paths, root)}`); return 2; }
+  if (r.k === 'refused') { err(`ltms pin: ${r.message} ${pinNext(r, a, paths, asGiven, root)}`); return 2; }
   if (r.k === 'busy') { err(`ltms pin: ${r.message}`); return 1; }
-  return printPinned(r, a, paths, root);
+  return printPinned(r, a, asGiven, root);
 }
 
 // ---- ltms shapes --------------------------------------------------------------------------------------------------
@@ -2632,16 +2641,16 @@ function shapesRun(args: string[]): number {
   for (const t of inapplicableSubKinds(V)) err(`ltms shapes: warning: the vocabulary's kinds.sub[${JSON.stringify(t)}] does not apply in this run: neither values nor --allow lists ${JSON.stringify(t)} at the kind path, ${V.kindPath}, so such records print as (unlisted) before their sub-kind is read; --allow ${V.kindPath}=${t} applies it.`);
 
   const found = collectFiles(a.paths);
-  for (const f of found.failed) err(isReadError(f.error) ? cannotRead('shapes', f.path, f.error) : `ltms shapes: cannot read '${f.path}' (${internalError(f.error)}).`);
+  for (const f of found.failed) err(isReadError(f.error) ? cannotRead('shapes', literalTilde(f.path), f.error) : `ltms shapes: cannot read '${literalTilde(f.path)}' (${internalError(f.error)}).`);
   // a name that is not valid UTF-8, as search reports one: by its bytes, counted as failed (S374's closure read, S7)
   for (const b of found.notUtf8) {
-    const at = `'${join(b.dir, escapedName(b.name))}'`;
+    const at = `'${pathIn(b.dir, escapedName(b.name))}'`;
     err(`ltms shapes: cannot read ${b.isDir ? `the directory ${at}` : at} (the bytes of its name that are not printable ASCII written as ${BS}xHH): its name is not valid UTF-8, and ltms reads paths as text, so ${b.isDir ? 'the files under it are' : 'it is'} not read. Give it a UTF-8 name to read it; ${showsNames(b.dir)}.`);
   }
   const S = readShapes(V, found.files, { maxLine: a.maxLine ?? SHAPES_MAX_LINE, unlisted: a.unlisted });
   for (const f of S.failures) {
-    err(isReadError(f.error) ? cannotRead('shapes', f.file, f.error)
-      : `ltms shapes: '${f.file}': stopped with an internal error (${internalError(f.error)}), so it counts as failed, and the report counts what was read of it before. This is ${A_BUG}; the other files are read as usual.`);
+    err(isReadError(f.error) ? cannotRead('shapes', literalTilde(f.file), f.error)
+      : `ltms shapes: '${literalTilde(f.file)}': stopped with an internal error (${internalError(f.error)}), so it counts as failed, and the report counts what was read of it before. This is ${A_BUG}; the other files are read as usual.`);
   }
   S.filesFailed += found.failed.length + found.notUtf8.length;
   // the entries named .jsonl that are not regular files, counted as search counts them (S374's closure read, U13)
@@ -2655,7 +2664,7 @@ function shapesRun(args: string[]): number {
   if (found.again) err(`ltms shapes: warning: ${metAgain(found.again)}.`);
   if (S.skipped.length) {
     // ltms shapes' own output, not transcripts: not read, counted and named (S374's closure read, U5)
-    const n = S.skipped.length, named = S.skipped.slice(0, 4).map((f) => `'${f}'`), more = n - named.length;
+    const n = S.skipped.length, named = S.skipped.slice(0, 4).map((f) => `'${literalTilde(f)}'`), more = n - named.length;
     err(`ltms shapes: warning: ${n === 1 ? '1 file under the paths given is a report of ltms shapes or an --unlisted list, not a transcript, so it was' : `${n} files under the paths given are reports of ltms shapes or --unlisted lists, not transcripts, so they were`} not read: ${more ? `${named.join(', ')} and ${more} more` : listed(named)}. Save a report outside the folder you read, under a name that does not end in .jsonl.`);
   }
   const secs = (): string => ((Date.now() - started) / 1000).toFixed(1);

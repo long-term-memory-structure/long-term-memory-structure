@@ -24,10 +24,17 @@ export declare const dashFor: (words: readonly string[], platform?: string) => s
 export declare const forPowerShell: (s: string) => string;
 export declare const windowsPath: (p: string) => string;
 export declare const literalPath: (p: string) => string;
-/** A path as it was meant, where the shell left a part of it to the program. On Windows, a ~ that starts it (alone, or
- *  before a separator) is the home directory: Git Bash writes that itself, but cmd.exe, Windows PowerShell, and
- *  PowerShell before 7.5 hand the ~ on, and a pin --to ~/claude-pins would go into a new directory named ~. */
+/** A path as it was meant, where the shell left a part of it to the program. On Windows, a ~ that starts it is the home
+ *  directory: Git Bash writes that itself, but cmd.exe, Windows PowerShell, and PowerShell before 7.5 hand the ~ on, and a
+ *  pin --to ~/claude-pins would go into a new directory named ~. And a drive given alone (C:), its current directory there,
+ *  is written C:., since a name joined to C: is one in the drive's root. */
 export declare function givenPath(p: string, platform?: string): string;
+/** A path that ltms has joined itself, to be printed or given in a command. join takes off a ./ that starts a path: on
+ *  Windows a ~ that starts it then, a directory's own name, gets its ./ again, without which givenPath would read it back as
+ *  the home directory. */
+export declare const literalTilde: (p: string, platform?: string) => string;
+/** The path of a name in a directory, so written. */
+export declare const pathIn: (dir: string, name: string, platform?: string) => string;
 /** The paths given, each by givenPath. On Windows, where only Git Bash does so itself, a path whose last part holds * or
  *  ? (no name there can) stands for the names in its directory which that part matches, sorted: * is any characters, ?
  *  one, case does not count, and a name that starts with '.' is matched only by a part that does. A path that matches no

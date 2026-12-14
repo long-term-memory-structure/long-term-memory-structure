@@ -13,7 +13,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { forPowerShell, homeEnv, NO_POWERSHELL, NO_SH, POWERSHELLS, powershell, sh, WIN } from './platform.mjs';
+import { forPowerShell, homeEnv, NO_POWERSHELL, NO_SH, POWERSHELLS, powershell, quotedWord, sh, WIN } from './platform.mjs';
 // ltms runs below with the cache off (LTMS_CACHE unset), and any sieve in a directory of this file's own, removed at exit
 { const { mkdtempSync: m, rmSync: r } = await import('node:fs'); const { tmpdir: d } = await import('node:os'); const c = m((await import('node:path')).join(d(), 'ltms-test-cache-')); process.env.XDG_CACHE_HOME = c; delete process.env.LTMS_CACHE; process.on('exit', () => r(c, { recursive: true, force: true })); }
 
@@ -53,13 +53,16 @@ test('ltms skill prints skills/ltms/SKILL.md byte for byte (exit 0), and on stde
   const r = ltms(['skill']);
   assert.equal(r.code, 0, r.err);
   assert.equal(r.out, text());
-  const want = `mkdir -p ~/.claude/skills/ltms && npx -y long-term-memory-structure@${MINOR} skill > ~/.claude/skills/ltms/SKILL.md.tmp && mv ~/.claude/skills/ltms/SKILL.md.tmp ~/.claude/skills/ltms/SKILL.md`;
+  const inReadme = `mkdir -p ~/.claude/skills/ltms && npx -y long-term-memory-structure@${MINOR} skill > ~/.claude/skills/ltms/SKILL.md.tmp && mv ~/.claude/skills/ltms/SKILL.md.tmp ~/.claude/skills/ltms/SKILL.md`;
   const env = { ...process.env }; delete env.CLAUDE_CONFIG_DIR;
-  // on Windows sh is Git Bash's, and PowerShell has a line of its own
-  const inPowerShell = psLine(join(homedir(), '.claude', 'skills', 'ltms'));
+  // on Windows sh is Git Bash's, whose ~ can be another directory than Node's home, so each path is written out; and
+  // PowerShell has a line of its own
+  const dir = join(homedir(), '.claude', 'skills', 'ltms'), file = (name) => quotedWord(join(dir, name));
+  const want = WIN ? `mkdir -p ${quotedWord(dir)} && npx -y long-term-memory-structure@${MINOR} skill > ${file('SKILL.md.tmp')} && mv ${file('SKILL.md.tmp')} ${file('SKILL.md')}` : inReadme;
+  const inPowerShell = psLine(dir);
   assert.equal(ltms(['skill'], { env }).err, WIN ? `ltms skill: to install it for Claude Code, in Git Bash: ${want}\nltms skill: or in PowerShell: ${inPowerShell}\n` : `ltms skill: to install it for Claude Code: ${want}\n`);
   // the README gives the same line (one rule, two copies that must not disagree)
-  assert.ok(readFileSync(join(root, 'README.md'), 'utf8').includes(`\n${want}\n`), 'the README\'s install line is not the one ltms skill prints');
+  assert.ok(readFileSync(join(root, 'README.md'), 'utf8').includes(`\n${inReadme}\n`), 'the README\'s install line is not the one ltms skill prints');
   for (const h of ['--help', '-h']) { const x = ltms(['skill', h], { env }); assert.equal(x.code, 0); assert.ok(x.out.includes(want) && (!WIN || x.out.includes(inPowerShell)), h); }
   assert.equal(ltms(['skill', '-v']).out, `${VERSION}\n`);
   for (const a of ['--frob', 'extra']) { const x = ltms(['skill', a]); assert.deepEqual([x.code, x.out], [2, ''], a); assert.match(x.err, /^ltms skill: .*skill takes no arguments/); }

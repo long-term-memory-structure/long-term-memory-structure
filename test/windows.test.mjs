@@ -19,7 +19,7 @@ import { closeToReading, homeEnv, NO_CLOSING, NO_RAW_NAMES, NO_SH, notUtf8, POWE
 const here = dirname(fileURLToPath(import.meta.url)), root = join(here, '..');
 const CLI = process.env.LTMS_CLI || join(root, 'dist', 'cli.js');
 const lib = (f) => import(pathToFileURL(join(dirname(CLI), f)).href);
-const { dashFor, forPowerShell, givenPath, givenPaths, literalPath, quoted, readAlike, shellWord, windowsPath } = await lib('shell.js');
+const { dashFor, forPowerShell, givenPath, givenPaths, literalPath, pathIn, quoted, readAlike, shellWord, windowsPath } = await lib('shell.js');
 const { checkPin, pinPaths } = await lib('pin.js');
 process.env.CLAUDE_CONFIG_DIR = join(tmpdir(), `ltms-windows-test-no-config-${process.pid}`);   // never the real one
 delete process.env.LTMS_CACHE;
@@ -120,6 +120,16 @@ test('shell.ts, a ~ that starts a path: the home directory on Windows, alone or 
   for (const platform of ['linux', 'darwin']) for (const p of ['~', '~/a']) { assert.equal(givenPath(p, platform), p); assert.deepEqual(givenPaths([p], platform), [p]); }
 });
 
+test('shell.ts, a drive alone (C:) is its current directory, not its root, on Windows; and the path of a name in a directory really named ~ keeps the ./ that tells it from the home directory, so that it is read back as itself', () => {
+  assert.deepEqual(['C:', 'd:', `C:${BS}`, 'C:/x', 'C:x', 'CC:'].map((p) => givenPath(p, 'win32')), ['C:.', 'd:.', `C:${BS}`, 'C:/x', 'C:x', 'CC:']);
+  for (const platform of ['linux', 'darwin']) assert.equal(givenPath('C:', platform), 'C:');
+  for (const [dir, name, want] of [['~', 'x', `.${sep}~${sep}x`], ['./~', 'x', `.${sep}~${sep}x`], ['.', '~', `.${sep}~`], ['./~/a', 'b', `.${sep}~${sep}a${sep}b`], ['~a', 'x', `~a${sep}x`], ['a/~', 'x', `a${sep}~${sep}x`], ['.', 'x', 'x']]) {
+    const p = pathIn(dir, name, 'win32');
+    assert.deepEqual([p, givenPath(p, 'win32')], [want, want], `${dir} and ${name}`);
+  }
+  for (const platform of ['linux', 'darwin']) assert.equal(pathIn('./~', 'x', platform), `~${sep}x`);
+});
+
 test('shell.ts, a * or ? in a path\'s last part: on Windows the names it matches, sorted, * any characters, ? one, without case, a name that starts with . only by a part that does; a pattern that matches nothing stays as given; elsewhere it is the shell\'s, and one that arrives is a name', () => {
   const d = tmp();
   try {
@@ -132,6 +142,11 @@ test('shell.ts, a * or ? in a path\'s last part: on Windows the names it matches
     for (const p of ['none*', 'a1.jsonl', 'gone/x.jsonl']) assert.deepEqual(win(p), at(p));
     assert.deepEqual(givenPaths([`${d}/gone/*.jsonl`, `${d}/*.txt`], 'win32'), [`${d}/gone/*.jsonl`, `${d}/notes.txt`]);
     for (const platform of ['linux', 'darwin']) assert.deepEqual(givenPaths([`${d}/*.jsonl`], platform), [`${d}/*.jsonl`]);
+    // after a drive, with no separator: the names in that drive's current directory (elsewhere than on Windows a directory named C:)
+    const cwd = process.cwd(), drive = WIN ? d.slice(0, 2) : 'C:';
+    if (!WIN) { mkdirSync(join(d, drive)); writeFileSync(join(d, drive, 'a1.jsonl'), 'x'); }
+    process.chdir(d);
+    try { assert.deepEqual(givenPaths([`${drive}a1*`], 'win32'), WIN ? [`${drive}a1.jsonl`, `${drive}a12.jsonl`] : ['C:a1.jsonl']); } finally { process.chdir(cwd); }
   } finally { rm(d); }
 });
 
@@ -180,6 +195,105 @@ test('on Windows every command reads a * in the last part of a path itself, and 
     }
     // two files for records, which takes one: the message counts the files, not the pattern
     assert.match(asWindows(['records', all], { dir }).err, /give one transcript \(2 were given\)/);
+  } finally { rm(dir); }
+});
+
+/** A project folder of n sessions, each a prompt that holds the word zqvword; its path, and the directory its root. */
+function sessions(dir, n, name = 'C--t-app') {
+  const p = join(dir, 'projects', name);
+  mkdirSync(p, { recursive: true });
+  for (let i = 0; i < n; i++) writeFileSync(join(p, `${String(i).padStart(8, '0')}-1111-4111-8111-111111111111.jsonl`), LINE(`zqvword ${i}`));
+  return p;
+}
+
+test('on Windows a printed command gives a path back as it was given, a ~ or a * in it, never the names the * matched: with a folder of 400 sessions those would be more than a command line takes there (32,767 characters)', () => {
+  const dir = tmp();
+  try {
+    const p = sessions(dir, 400), all = `${p}/*.jsonl`, first = (r) => JSON.parse(r.out.split('\n')[0]);
+    const search = asWindows(['search', 'zqvword', all, '--max', '1'], { dir }), index = asWindows(['index', all, '--max', '1'], { dir });
+    assert.deepEqual([first(search).files.read, first(search).next], [400, `ltms search --skip 1 --max 1 'zqvword' ${quoted(all, 'win32')}`], search.err);
+    assert.deepEqual([first(index).files.read, first(index).next], [400, `ltms index --skip 1 --max 1 ${quoted(all, 'win32')}`], index.err);
+    const none = asWindows(['search', 'zqvnone', all], { dir });
+    assert.ok(none.err.endsWith(`: ltms search --substring 'zqvnone' ${quoted(all, 'win32')}\n`), none.err.slice(-300));
+    const empty = asWindows(['search', '...', all], { dir });
+    assert.ok(empty.err.endsWith(`ltms search 'compaction summary' ${quoted(all, 'win32')}\n`), empty.err.slice(-300));
+    // pin: no --to, a refusal, and nothing to pin
+    const pin = asWindows(['pin', all], { dir });
+    assert.ok(pin.err.endsWith(`e.g. ltms pin ${quoted(all, 'win32')} --to ~/claude-pins\n`), pin.err.slice(-300));
+    const refused = asWindows(['pin', all, '--to', join(p, 'pins'), '--root', join(dir, 'projects')], { dir });
+    assert.ok(refused.err.endsWith(`e.g. ltms pin ${quoted(all, 'win32')} --to ~/claude-pins\n`), refused.err.slice(-300));
+    // a ~, on its own and before a *
+    const env = { ...process.env, ...homeEnv(dir) };
+    for (const given of ['~/projects', '~/projects/C--t-app/*.jsonl']) {
+      const r = asWindows(['index', given, '--max', '1'], { dir, env });
+      assert.deepEqual([first(r).files.read, first(r).next], [400, `ltms index --skip 1 --max 1 '${given}'`], r.err);
+    }
+  } finally { rm(dir); }
+});
+
+test('on Windows a file met in a directory really named ~ is printed with a ./ before it, so that the command that names it reads that file, not one in the home directory', () => {
+  const dir = tmp();
+  try {
+    // a pin that 0.3.1 made there with --to ~/claude-pins, seen from its current directory
+    const cwd = join(dir, 'cwd'), home = join(dir, 'home'), broken = join(cwd, '~', 'broken.jsonl');
+    mkdirSync(dirname(broken), { recursive: true }); mkdirSync(home);
+    writeFileSync(broken, `not JSON\n${LINE('zqvword')}`);
+    const opts = { dir, cwd, env: { ...process.env, ...homeEnv(home) } }, path = `.${sep}~${sep}broken.jsonl`;
+    for (const c of [['index'], ['search', 'zqvword']]) {
+      const r = asWindows([...c, '.'], opts);
+      assert.equal(r.code, 0, r.err);
+      assert.equal(JSON.parse(r.out.split('\n').filter(Boolean).find((l) => l.includes('"path"'))).path, path, c[0]);
+      const command = /to see its warnings: ltms (.*)$/m.exec(r.err)?.[1];
+      assert.equal(command, `${c[0]}${c.length > 1 ? " 'zqvword'" : ''} '${path}'`, r.err);
+      const named = asWindows([...c, path], opts);
+      assert.equal(named.code, 0, named.err);
+      assert.match(named.err, /1 line could not be read as a JSON object/);
+    }
+    // shapes names such a file in its messages alike, and the pin there is reached by the same path
+    writeFileSync(join(cwd, '~', 'report.jsonl'), asWindows(['shapes', path], opts).out);
+    assert.ok(asWindows(['shapes', '.'], opts).err.includes(`not read: '.${sep}~${sep}report.jsonl'`));
+    mkdirSync(join(cwd, '~', 'claude-pins'));
+    const check = asWindows(['pin', '--check', './~/claude-pins'], opts);
+    assert.ok(check.err.startsWith("ltms pin: './~/claude-pins' holds no PINS.log"), check.err);
+  } finally { rm(dir); }
+});
+
+test('ltms index C: on Windows reads the current directory of the drive, and names each file so that it is found', { skip: !WIN && 'no drives here' }, () => {
+  const dir = tmp();
+  try {
+    const p = sessions(dir, 2), r = asWindows(['index', p.slice(0, 2)], { dir, cwd: p });
+    assert.deepEqual([r.code, JSON.parse(r.out.split('\n')[0]).files.read, JSON.parse(r.out.split('\n')[1]).path], [0, 2, `${p.slice(0, 2)}00000000-1111-4111-8111-111111111111.jsonl`], r.err);
+  } finally { rm(dir); }
+});
+
+test('on Windows a path given before the query is known as one by its * or its ~ too, when it names something; a query that only holds a ? is a query, whatever names it would match', () => {
+  const dir = tmp();
+  try {
+    const p = sessions(dir, 2), all = `${p}/*.jsonl`;
+    const turned = asWindows(['search', all, 'zqvword'], { dir });
+    assert.equal(turned.code, 2);
+    assert.equal(turned.err, `ltms search: the query comes first, as one quoted argument, then the paths. Read as the query: '${all}', which names an existing path; as paths: 'zqvword' (no such file or directory). If the query is 'zqvword': ltms search 'zqvword' ${quoted(all, 'win32')}\n`);
+    const tilde = asWindows(['search', '~/projects', 'zqvword'], { dir, env: { ...process.env, ...homeEnv(dir) } });
+    assert.ok(tilde.err.endsWith("If the query is 'zqvword': ltms search 'zqvword' '~/projects'\n"), tilde.err);
+    writeFileSync(join(dir, 'whys'), 'x');
+    for (const query of ['why?', '*']) {
+      const r = asWindows(['search', query, './gone/nowhere'], { dir, cwd: dir });
+      assert.ok(query === '*' ? r.err.includes("the query '*' has no word to search") : r.err.startsWith("ltms search: cannot read './gone/nowhere': no such file or directory."), r.err);
+    }
+  } finally { rm(dir); }
+});
+
+test("with no path, on Windows: the project folder is written out in full, not under ~, which in Git Bash can be another directory than Node's home", () => {
+  const dir = tmp();
+  try {
+    const name = dir.replace(/[^A-Za-z0-9]/g, '-'), folder = quoted(join(dir, 'home', '.claude', 'projects', name), 'win32');
+    mkdirSync(join(dir, 'home', '.claude', 'projects', name), { recursive: true });
+    const env = { ...process.env, ...homeEnv(join(dir, 'home')) };
+    delete env.CLAUDE_CONFIG_DIR;
+    const r = asWindows(['index'], { dir, cwd: dir, env });
+    assert.equal(r.err, `ltms index: no path given. Give the transcripts' folder or files; this directory's project folder is ${folder}: ltms index ${folder}\n`);
+    const line = asWindows(['skill'], { dir, env }).err.split('\n')[0], skill = join(dir, 'home', '.claude', 'skills', 'ltms');
+    assert.ok(line.startsWith(`ltms skill: to install it for Claude Code, in Git Bash: mkdir -p ${shellWord(skill, 'win32')} && npx `) && !line.includes('~'), line);
   } finally { rm(dir); }
 });
 
