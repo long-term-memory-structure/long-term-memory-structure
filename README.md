@@ -5,6 +5,19 @@
 
 That is the design's first constraint, and the claim to test it by ([a check anyone can run in about ten minutes](https://github.com/long-term-memory-structure/long-term-memory-structure/blob/v0.3.2/docs/check.md): the package against its source, its tests, each repair against the code before it, no network, the report's figures). Below: the facts it comes from, the architecture that keeps it, and the [technical debt](#technical-debt): every way an adversarial reading of the code found it false, each with its state in this release and the test that reproduces it.
 
+**What it is.** ltms gives a Claude Code agent a long-term memory, on your own disk. Claude Code writes every session to a transcript, and when the context window fills it goes on from a summary. ltms reads the transcripts and prints a small index of them, without their content: one line per turn and per tool call, each with the address of the line to read back. It searches them across sessions, and it keeps copies past Claude Code's 30-day cleanup. TypeScript, MIT; no runtime dependencies, no network.
+
+```sh
+npm install -g long-term-memory-structure
+ltms index ~/.claude/projects/<project>                     # your sessions, newest first
+ltms search 'npm test' ~/.claude/projects/<project>         # the turns that hold every word, as addresses
+sed -n 22p ~/.claude/projects/<project>/<session>.jsonl     # the line that an address ending in :L22 names
+```
+
+[Install](#install) · [Commands](#commands) · [Privacy](#privacy) · [The architecture](#the-architecture) · [What each choice costs](#intent-and-tradeoffs) · [Technical debt](#technical-debt) · [The report](https://doi.org/10.5281/zenodo.24139257)
+
+Built by [Ohav Ben Yanai](https://github.com/ohavben) with Claude Code agents that I direct: I set the design and the rules, review the work, and make every release decision.
+
 Long-Term Memory Structure is an independent project. It is not affiliated with or endorsed by Anthropic.
 
 Formerly published as `memobrain`.
