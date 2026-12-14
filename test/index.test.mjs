@@ -12,13 +12,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { closeToReading, DASH, NO_CLOSING, NO_SH, POWERSHELLS, powershell, quotedWord, reopen, sh, shellWord, slashed, WIN } from './platform.mjs';
-// A name that is not UTF-8 can be made on Linux only: APFS refuses the bytes, and NTFS names are UTF-16.
-const NO_RAW_NAMES = process.platform !== 'linux' && 'names that are not UTF-8 cannot be made here';
+import { closeToReading, DASH, NO_CLOSING, NO_LINKS, NO_RAW_NAMES, NO_SH, notUtf8, POWERSHELLS, powershell, quotedWord, reopen, sh, shellWord, slashed, WIN } from './platform.mjs';
 // ltms runs below with the cache off (LTMS_CACHE unset), and any sieve in a directory of this file's own, removed at exit
 { const { mkdtempSync: m, rmSync: r } = await import('node:fs'); const { tmpdir: d } = await import('node:os'); const c = m((await import('node:path')).join(d(), 'ltms-test-cache-')); process.env.XDG_CACHE_HOME = c; delete process.env.LTMS_CACHE; process.on('exit', () => r(c, { recursive: true, force: true })); }
 
@@ -253,7 +251,7 @@ function project() {
   put(`${U3}/x.jsonl`, s('2026-03-04T00:00:00.000Z'));
   put(`other/${S4}.jsonl`, s('2026-03-05T00:00:00.000Z'));
   put('pins/PINS.log', '');
-  symlinkSync(join(p, 'other'), join(p, 'link-to-other'));
+  if (!NO_LINKS) symlinkSync(join(p, 'other'), join(p, 'link-to-other'));
   put(`pins/-proj/${S2}.jsonl`, s('2026-03-03T00:00:00.000Z'));
   return { dir, p };
 }
@@ -265,7 +263,7 @@ test('the walk: a session\'s own directory, set-aside copies and a pin directory
     assert.equal(r.code, 0, r.err);
     const [c, ...lines] = r.lines;
     assert.deepEqual(lines.map((l) => [slashed(relative(p, l.path)), l.agents]), [[`other/${S4}.jsonl`, 0], [`${S2}.jsonl`, 0], [`${S1}.jsonl`, 2]]);
-    assert.deepEqual(c.files, { given: 1, found: 10, read: 3, failed: 0, notConversation: 0, sessionParts: 5, setAside: 2, symlinks: 1 });
+    assert.deepEqual(c.files, { given: 1, found: 10, read: 3, failed: 0, notConversation: 0, sessionParts: 5, setAside: 2, symlinks: NO_LINKS ? 0 : 1 });
     assert.equal(c.files.read, c.files.found - c.files.failed - c.files.sessionParts - c.files.setAside);
     assert.deepEqual([c.pinStores, c.sessions], [1, 3]);
     assert.match(r.err, new RegExp(`ltms index: notice: '${join(p, 'pins').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}' holds PINS\\.log`));
@@ -313,7 +311,7 @@ test('the walk: a directory given twice, or under another one given, counts its 
   } finally { rm(dir); }
 });
 
-test('the walk: under a session\'s own directory, a directory that cannot be listed makes that session\'s agents null and is a failure; a link to a session directory is counted, not followed, and its agents null', { skip: NO_CLOSING }, () => {
+test('the walk: under a session\'s own directory, a directory that cannot be listed makes that session\'s agents null and is a failure', { skip: NO_CLOSING }, () => {
   const { dir, p } = project();
   const locked = join(p, S1, 'subagents', 'workflows');
   try {
@@ -322,20 +320,25 @@ test('the walk: under a session\'s own directory, a directory that cannot be lis
     assert.equal(r.code, 1);
     assert.equal(r.lines.slice(1).find((l) => basename(l.path) === `${S1}.jsonl`).agents, null);
     assert.equal(r.lines[0].files.failed, 1);
-    reopen(locked, 0o700);
+  } finally { reopen(locked, 0o700); rm(dir); }
+});
+
+test('the walk: a link to a session directory is counted, not followed, and its agents null', { skip: NO_LINKS }, () => {
+  const { dir, p } = project();
+  try {
     const linked = join(dir, 'linked');
     mkdirSync(linked);
     cpSync(join(p, `${S2}.jsonl`), join(linked, `${S2}.jsonl`));
     symlinkSync(join(p, S1), join(linked, S2));
     const l = ltms(['index', linked]);
     assert.deepEqual([l.lines[0].files.symlinks, l.lines[1].agents], [1, null]);
-  } finally { reopen(locked, 0o700); rm(dir); }
+  } finally { rm(dir); }
 });
 
 test('the walk: a name that is not UTF-8 in a session\'s own directory is counted there, not failed', { skip: NO_RAW_NAMES }, () => {
   const { dir, p } = project();
   try {
-    const bad = Buffer.concat([Buffer.from(join(p, S1, 'subagents') + '/agent-'), Buffer.from([0xff, 0xfe]), Buffer.from('.jsonl')]);
+    const bad = Buffer.concat([Buffer.from(join(p, S1, 'subagents') + '/agent-'), notUtf8(0), notUtf8(1), Buffer.from('.jsonl')]);
     writeFileSync(bad, session([['go', 'ok']], null));
     const r = ltms(['index', p]);
     assert.equal(r.code, 0, r.err);
@@ -488,15 +491,15 @@ test('the printed commands (next, and the no-path message\'s) run as printed in 
   } finally { rm(base); }
 });
 
-test('v2: names that differ only in bytes that are not UTF-8 count apart (links, agent transcripts), and a file reached through a linked argument counts once (counts by device and inode)', { skip: NO_RAW_NAMES }, () => {
+test('v2: names that differ only in bytes that are not UTF-8 count apart (links, agent transcripts), and a file reached through a linked argument counts once (counts by device and inode)', { skip: NO_RAW_NAMES || NO_LINKS }, () => {
   const dir = tmp();
   try {
     const p = join(dir, 'proj'), sub = join(p, S1, 'subagents');
     mkdirSync(sub, { recursive: true });
     writeFileSync(join(p, `${S1}.jsonl`), session([['go', 'ok']], '2026-03-01T00:00:00.000Z'));
-    for (const b of [0xff, 0xfe]) {
-      writeFileSync(Buffer.concat([Buffer.from(sub + '/agent-'), Buffer.from([b]), Buffer.from('.jsonl')]), session([['go', 'ok']], null));
-      symlinkSync(join(p, `${S1}.jsonl`), Buffer.concat([Buffer.from(p + '/link'), Buffer.from([b])]));
+    for (const b of [notUtf8(0), notUtf8(1)]) {
+      writeFileSync(Buffer.concat([Buffer.from(sub + '/agent-'), b, Buffer.from('.jsonl')]), session([['go', 'ok']], null));
+      symlinkSync(join(p, `${S1}.jsonl`), Buffer.concat([Buffer.from(p + '/link'), b]));
     }
     const r = ltms(['index', p]);
     assert.equal(r.code, 0, r.err);
@@ -510,22 +513,35 @@ test('v2: names that differ only in bytes that are not UTF-8 count apart (links,
   } finally { rm(dir); }
 });
 
-test('v2: a link inside a session\'s own directory makes its agents unknown (null); a set-aside copy whose name is not UTF-8 is counted, not failed; a directory that cannot be read, reached twice, is reported and counted once', { skip: NO_RAW_NAMES || (process.getuid?.() === 0 ? 'running as root' : false) }, () => {
+test('v2: a link inside a session\'s own directory makes its agents unknown (null)', { skip: NO_LINKS }, () => {
   const { dir, p } = project();
-  const locked = join(dir, 'locked');
   try {
     symlinkSync(join(p, 'other'), join(p, S1, 'subagents', 'elsewhere'));
-    writeFileSync(Buffer.concat([Buffer.from(join(p, S2)), Buffer.from('.orphaned-1-'), Buffer.from([0xff]), Buffer.from('.jsonl')]), session([['go', 'ok']], null));
     const r = ltms(['index', p]);
     assert.equal(r.code, 0, r.err);
     assert.equal(r.lines.slice(1).find((l) => basename(l.path) === `${S1}.jsonl`).agents, null);
+  } finally { rm(dir); }
+});
+
+test('v2: a set-aside copy whose name is not UTF-8 is counted, not failed', { skip: NO_RAW_NAMES }, () => {
+  const { dir, p } = project();
+  try {
+    writeFileSync(Buffer.concat([Buffer.from(join(p, S2)), Buffer.from('.orphaned-1-'), notUtf8(), Buffer.from('.jsonl')]), session([['go', 'ok']], null));
+    const r = ltms(['index', p]);
+    assert.equal(r.code, 0, r.err);
     assert.equal(r.lines[0].files.setAside, 3);
+  } finally { rm(dir); }
+});
+
+test('v2: a directory that cannot be read, reached twice, is reported and counted once', { skip: NO_CLOSING }, () => {
+  const dir = tmp(), locked = join(dir, 'locked');
+  try {
     mkdirSync(join(locked, 'in'), { recursive: true });
-    chmodSync(join(locked, 'in'), 0o000);
+    closeToReading(join(locked, 'in'));
     const f = ltms(['index', locked, locked]);
     assert.equal(f.lines[0].files.failed, 1);
     assert.equal(f.err.split('\n').filter((l) => l.includes('cannot read the directory')).length, 1);
-  } finally { try { chmodSync(join(locked, 'in'), 0o700); } catch { /* not made */ } rm(dir); }
+  } finally { reopen(join(locked, 'in'), 0o700); rm(dir); }
 });
 
 test('v2: a timestamp shaped like ISO 8601 that is not a time (month 13) prints (withheld) and sorts with the undated, in index and in search\'s file line', () => {

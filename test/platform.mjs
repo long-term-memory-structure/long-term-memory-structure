@@ -122,6 +122,23 @@ export const giveItself = (signal) => (WIN ? `process.emit('${signal}', '${signa
 /** A process that runs for a while: its spawn arguments. */
 export const IDLE = [process.execPath, ['-e', 'setTimeout(() => {}, 30000)']];
 
+// ---- names that are not UTF-8 -------------------------------------------------------------------------------------------
+
+/** The i-th of the bytes that a name can hold and that are not UTF-8: on Linux one byte; on Windows, whose names are any
+ *  16-bit units, half a surrogate pair, which Node gives and takes as three bytes. */
+export const notUtf8 = (i = 0) => (WIN ? Buffer.from([0xed, 0xa0, 0x80 + i]) : Buffer.from([0xff - i]));
+/** Why a test that makes such a name is skipped: false where one can be made and is listed as it was made. Tried, not
+ *  assumed: macOS refuses the bytes. */
+export const NO_RAW_NAMES = (() => {
+  const d = tmp(), name = Buffer.concat([Buffer.from('raw-'), notUtf8()]);
+  try {
+    writeFileSync(Buffer.concat([Buffer.from(join(d, '/')), name]), 'x');
+    return !readdirSync(d, { encoding: 'buffer' }).some((n) => n.equals(name)) && 'a name that is not UTF-8 is not kept as it was made here';
+  } catch (e) { return `a name that is not UTF-8 cannot be made here (${e.code})`; } finally { rm(d); }
+})();
+/** Why a test whose names hold single bytes that are not UTF-8 is skipped: false on Linux, where a name is any bytes. */
+export const NO_BYTE_NAMES = process.platform !== 'linux' && 'the names here hold single bytes that are not UTF-8, which is a name on Linux alone (macOS refuses them, and a name on Windows is UTF-16)';
+
 // ---- what a system cannot do --------------------------------------------------------------------------------------------
 
 export const NO_LINKS = (() => {

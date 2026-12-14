@@ -21,9 +21,7 @@ import { basename, dirname, join, sep } from 'node:path';
 import { freemem, tmpdir } from 'node:os';
 import { constants } from 'node:buffer';
 import { createRequire } from 'node:module';
-import { closeToReading, DASH, jsonlIn, NO_CLOSING, NO_SH, permissionsOf, reopen, sh, WIN } from './platform.mjs';
-// A name that is not UTF-8 can be made on Linux only: APFS refuses the bytes, and NTFS names are UTF-16.
-const NO_RAW_NAMES = process.platform !== 'linux' && 'names that are not UTF-8 cannot be made here';
+import { closeToReading, DASH, jsonlIn, NO_BYTE_NAMES, NO_CLOSING, NO_SH, permissionsOf, reopen, sh, WIN } from './platform.mjs';
 // ltms runs below with the cache off (LTMS_CACHE unset), and any sieve in a directory of this file's own, removed at exit
 { const { mkdtempSync: m, rmSync: r } = await import('node:fs'); const { tmpdir: d } = await import('node:os'); const c = m((await import('node:path')).join(d(), 'ltms-test-cache-')); process.env.XDG_CACHE_HOME = c; delete process.env.LTMS_CACHE; process.on('exit', () => r(c, { recursive: true, force: true })); }
 
@@ -1598,7 +1596,7 @@ test("search, a directory it cannot read under a relative path that starts with 
   } finally { reopen(locked, 0o700); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("search, a file whose name is not UTF-8 in a directory named by a relative path holding a single quote and starting with '-': the ls -b command is quoted by the rule, with -- before it, and runs as printed (0.1.2: 0.1.1 and v2 put the path between bare quotes; S360 V-A B2)", { skip: NO_RAW_NAMES }, () => {
+test("search, a file whose name is not UTF-8 in a directory named by a relative path holding a single quote and starting with '-': the ls -b command is quoted by the rule, with -- before it, and runs as printed (0.1.2: 0.1.1 and v2 put the path between bare quotes; S360 V-A B2)", { skip: NO_BYTE_NAMES }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'ltms-test-'));
   const inner = join(dir, "-it's here");
   mkdirSync(inner);

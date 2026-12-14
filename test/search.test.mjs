@@ -20,9 +20,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { basename, dirname, join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
-import { closeToReading, DASH, homeEnv, NO_CLOSING, NO_FIFOS, NO_SH, permissionsOf, quotedWord, reopen, sh as inSh, shellWord as sh, WIN } from './platform.mjs';
-// A name that is not UTF-8 can be made on Linux only: APFS refuses the bytes, and NTFS names are UTF-16.
-const NO_RAW_NAMES = process.platform !== 'linux' && 'names that are not UTF-8 cannot be made here';
+import { closeToReading, DASH, homeEnv, NO_BYTE_NAMES, NO_CLOSING, NO_FIFOS, NO_LINKS, NO_SH, permissionsOf, quotedWord, reopen, sh as inSh, shellWord as sh, WIN } from './platform.mjs';
 // ltms runs below with the cache off (LTMS_CACHE unset), and any sieve in a directory of this file's own, removed at exit
 { const { mkdtempSync: m, rmSync: r } = await import('node:fs'); const { tmpdir: d } = await import('node:os'); const c = m((await import('node:path')).join(d(), 'ltms-test-cache-')); process.env.XDG_CACHE_HOME = c; delete process.env.LTMS_CACHE; process.on('exit', () => r(c, { recursive: true, force: true })); }
 
@@ -1091,7 +1089,7 @@ test("command: no path: the next command with this directory's project folder (u
   } finally { rm(home, cwd, config); }
 });
 
-test('command: the walk: a symbolic link named is followed, links met under a directory are counted and not followed; each file once, by its real path; the paths found in UTF-16 code unit order', () => {
+test('command: the walk: a symbolic link named is followed, links met under a directory are counted and not followed; each file once, by its real path; the paths found in UTF-16 code unit order', { skip: NO_LINKS }, () => {
   const base = tmp();
   try {
     const A = join(base, 'A'), B = join(base, 'B'), out = join(base, 'out');
@@ -2001,7 +1999,7 @@ test("command: under a walk, the warning line names up to four files with warnin
   } finally { rm(dir); }
 });
 
-test('command: a file under a walked directory whose name is not UTF-8 is reported as such, with its bytes, and counted failed [search 13]', { skip: NO_RAW_NAMES }, () => {
+test('command: a file under a walked directory whose name is not UTF-8 is reported as such, with its bytes, and counted failed [search 13]', { skip: NO_BYTE_NAMES }, () => {
   const dir = tmp();
   try {
     // caf, then e9 (Latin-1's e acute, not UTF-8); a, a backslash, b, then ff (never UTF-8); m, 01 and 7f (a control
@@ -2337,7 +2335,7 @@ function twinFolders(dir) {
 /** The paths a run's stderr reports as not valid UTF-8, in order. */
 const notUtf8Said = (err, cmd) => err.split('\n').map((l) => new RegExp(`^ltms ${cmd}: cannot read (?:the directory )?'([^']*)' \\(the bytes of its name that are not printable ASCII written as `).exec(l)).filter((m) => m).map((m) => m[1]);
 
-test("search (0.3.1, k13): beside a name that is not valid UTF-8, its twin, a valid name that decodes the same (U+FFFD.jsonl, as a file, a directory or a symbolic link), is searched as any name is, and index and shapes read the same files and fail the same ones", { skip: process.platform !== 'linux' && 'names that are not UTF-8 are made here on Linux' }, () => {
+test("search (0.3.1, k13): beside a name that is not valid UTF-8, its twin, a valid name that decodes the same (U+FFFD.jsonl, as a file, a directory or a symbolic link), is searched as any name is, and index and shapes read the same files and fail the same ones", { skip: NO_BYTE_NAMES }, () => {
   const dir = tmp();
   try {
     for (const c of twinFolders(dir)) {
@@ -2372,11 +2370,13 @@ test("search (0.3.1, k13): beside a name that is not valid UTF-8, its twin, a va
 // inode as one entered: a bind mount) was "2 directories" with its folder given twice; and a name that is not UTF-8 was
 // reported, and counted failed, once per argument. Each is now counted once however many arguments reach it, as shapes
 // counts it: the entry by its device and inode, the directory met again by the directory it was met in and its name.
-test("search (0.3.1, k14): every count of the walk is of distinct paths: a symbolic link, an entry named .jsonl that is not a regular file, a directory met again, and a name that is not UTF-8 are each counted once however many arguments reach them, and two names of one inode are two, as shapes counts them", { skip: process.platform !== 'linux' && 'FIFOs and names that are not UTF-8 are made here on Linux' }, () => {
+/** The warnings a run printed, and the one that counts the entries named .jsonl that are not regular files. */
+const warningsOf = (r, cmd) => r.err.split('\n').filter((l) => l.startsWith(`ltms ${cmd}: warning: `));
+const pipesMet = (cmd, n) => `ltms ${cmd}: warning: ${n === 1 ? '1 entry' : `${n} entries`} named .jsonl under the directories given ${n === 1 ? 'is not a regular file, such as a pipe or a socket, and was' : 'are not regular files, such as pipes or sockets, and were'} not read.`;
+// its parts are tests of their own, each skipped only where the system lacks what that part needs
+test("search (0.3.1, k14): every count of the walk is of distinct paths: an entry named .jsonl that is not a regular file and a name that is not UTF-8 are each counted once however many arguments reach them, and two names of one inode are two, as shapes counts them", { skip: NO_BYTE_NAMES }, () => {
   const dir = tmp();
   try {
-    const warnings = (r, cmd) => r.err.split('\n').filter((l) => l.startsWith(`ltms ${cmd}: warning: `));
-    const pipes = (cmd, n) => `ltms ${cmd}: warning: ${n === 1 ? '1 entry' : `${n} entries`} named .jsonl under the directories given ${n === 1 ? 'is not a regular file, such as a pipe or a socket, and was' : 'are not regular files, such as pipes or sockets, and were'} not read.`;
     // three/: a transcript, two FIFOs named .jsonl, and a name that is not UTF-8; reached once, twice, and through its
     // parent as well
     const three = join(dir, 'p', 'three');
@@ -2390,13 +2390,13 @@ test("search (0.3.1, k14): every count of the walk is of distinct paths: a symbo
       for (const cmd of ['search', 'index']) {
         const r = ltms(cmd === 'search' ? ['search', 'zqk14word', ...args] : ['index', ...args]);
         assert.equal(r.code, 1, `${cmd} ${where}: ${r.err}`);
-        assert.deepEqual(warnings(r, cmd), [pipes(cmd, 2)], `${cmd} ${where}`);
+        assert.deepEqual(warningsOf(r, cmd), [pipesMet(cmd, 2)], `${cmd} ${where}`);
         assert.equal(r.err.split(bad).length - 1, 1, `${cmd} ${where}: the name that is not UTF-8 reported once: ${r.err}`);
         assert.deepEqual([r.lines[0].files.found, r.lines[0].files.read, r.lines[0].files.failed], [2, 1, 1], `${cmd} ${where}`);
       }
       const s = ltms(['shapes', ...args]);
       assert.equal(s.code, 1, s.err);
-      assert.deepEqual(warnings(s, 'shapes'), [pipes('shapes', 2)], `shapes ${where}`);
+      assert.deepEqual(warningsOf(s, 'shapes'), [pipesMet('shapes', 2)], `shapes ${where}`);
       assert.equal(s.err.split(bad).length - 1, 1, `shapes ${where}: ${s.err}`);
       assert.deepEqual(s.lines[0].files, { read: '1', failed: '1' }, `shapes ${where}`);
     }
@@ -2413,12 +2413,66 @@ test("search (0.3.1, k14): every count of the walk is of distinct paths: a symbo
     for (const cmd of ['search', 'index', 'shapes']) {
       const r = ltms(cmd === 'search' ? ['search', 'zqk14word', hard, `${hard}/.`] : [cmd, hard, `${hard}/.`]);
       assert.equal(r.code, 1, `${cmd}: ${r.err}`);
-      assert.deepEqual(warnings(r, cmd), [pipes(cmd, 2)], `${cmd}: two names of one FIFO`);
+      assert.deepEqual(warningsOf(r, cmd), [pipesMet(cmd, 2)], `${cmd}: two names of one FIFO`);
       assert.deepEqual(notUtf8Said(r.err, cmd), [`${hard}/${BSL}xfe.jsonl`, `${hard}/${BSL}xff.jsonl`], `${cmd}: two names of one file, each reported once: ${r.err}`);
       if (cmd !== 'shapes') assert.deepEqual([r.lines[0].files.found, r.lines[0].files.read, r.lines[0].files.failed], [3, 1, 2], cmd);
       else assert.deepEqual(r.lines[0].files, { read: '1', failed: '2-3' });
     }
-    // two names of one symbolic link (a hard link to the link itself): two links met, by search and index as by shapes
+  } finally { rm(dir); }
+});
+
+test("search (0.3.1, k14): a FIFO named .jsonl is counted once however many arguments reach it, by search and index as by shapes; one a no-.jsonl warning has named is not counted again", { skip: NO_FIFOS }, () => {
+  const dir = tmp();
+  try {
+    const two = join(dir, 'p', 'two');
+    mkdirSync(two, { recursive: true });
+    writeFileSync(join(two, 'real.jsonl'), sessionWith([['zqk14word', 'ok']]));
+    for (const n of ['p1.jsonl', 'p2.jsonl']) assert.equal(spawnSync('mkfifo', [join(two, n)]).status, 0);
+    for (const args of [[two], [two, two], [join(dir, 'p'), two]]) {
+      for (const cmd of ['search', 'index', 'shapes']) {
+        const r = ltms(cmd === 'search' ? ['search', 'zqk14word', ...args] : [cmd, ...args]);
+        assert.equal(r.code, 0, `${cmd}: ${r.err}`);
+        assert.deepEqual(warningsOf(r, cmd), [pipesMet(cmd, 2)], `${cmd} ${args.map((a) => a.slice(dir.length)).join(' ')}`);
+      }
+    }
+    // a FIFO a no-.jsonl warning names (its folder holds nothing else) is not counted again in the warning line, when
+    // another argument reaches it too, before or after
+    const hint = 'Claude Code keeps transcripts in ~/.claude/projects/<project>/<session>.jsonl.';
+    const q = join(dir, 'q'), only = join(q, 'only');
+    mkdirSync(only, { recursive: true });
+    assert.equal(spawnSync('mkfifo', [join(only, 'pipe.jsonl')]).status, 0);
+    writeFileSync(join(q, 'real.jsonl'), sessionWith([['zqk14word', 'ok']]));
+    for (const args of [[only, q], [q, only]]) {
+      const r = ltms(['search', 'zqk14word', ...args]);
+      assert.equal(r.code, 0, r.err);
+      assert.deepEqual(warningsOf(r, 'search'), [`ltms search: warning: '${only}' holds no .jsonl file at any depth (1 entry named .jsonl there is not a regular file, such as a pipe or a socket, and was not read), so nothing in it is searched. ${hint}`], args.join(' '));
+    }
+  } finally { rm(dir); }
+});
+
+test("search (0.3.1, k14): a symbolic link met is counted once however many arguments reach it, by search and index as by shapes", { skip: NO_LINKS }, () => {
+  const dir = tmp();
+  try {
+    const p = join(dir, 'p');
+    mkdirSync(p);
+    writeFileSync(join(p, 'real.jsonl'), sessionWith([['zqk14word', 'ok']]));
+    symlinkSync(join(p, 'real.jsonl'), join(p, 'link.jsonl'));
+    for (const args of [[p], [p, p], [p, `${p}/.`], [dir, p]]) {
+      const where = args.map((a) => a.slice(dir.length)).join(' ');
+      for (const cmd of ['search', 'index']) {
+        const r = ltms(cmd === 'search' ? ['search', 'zqk14word', ...args] : [cmd, ...args]);
+        assert.equal(r.code, 0, `${cmd} ${where}: ${r.err}`);
+        assert.equal(r.lines[0].files.symlinks, 1, `${cmd} ${where}`);
+        assert.deepEqual(warningsOf(r, cmd), [`ltms ${cmd}: warning: 1 symbolic link was met under the directories given and not followed (files.symlinks).`], `${cmd} ${where}`);
+      }
+      assert.match(ltms(['shapes', ...args]).err, /^ltms shapes: 1 symbolic link met under the directories given was not followed\.$/m, where);
+    }
+  } finally { rm(dir); }
+});
+
+test("search (0.3.1, k14): two names of one symbolic link (a hard link to the link itself) are two links met", { skip: process.platform !== 'linux' && 'a second name of a symbolic link itself is made on Linux alone (on macOS link(2) gives the name to what the link leads to)' }, () => {
+  const dir = tmp();
+  try {
     const hardLinks = join(dir, 'hard-links');
     mkdirSync(hardLinks);
     writeFileSync(join(hardLinks, 'real.jsonl'), sessionWith([['zqk14word', 'ok']]));
@@ -2432,21 +2486,15 @@ test("search (0.3.1, k14): every count of the walk is of distinct paths: a symbo
       if (cmd === 'shapes') assert.match(r.err, /^ltms shapes: 2 symbolic links met under the directories given were not followed\.$/m, r.err);
       else {
         assert.equal(r.lines[0].files.symlinks, 2, cmd);
-        assert.deepEqual(warnings(r, cmd), [`ltms ${cmd}: warning: 2 symbolic links were met under the directories given and not followed (files.symlinks).`], cmd);
+        assert.deepEqual(warningsOf(r, cmd), [`ltms ${cmd}: warning: 2 symbolic links were met under the directories given and not followed (files.symlinks).`], cmd);
       }
     }
-    // a FIFO a no-.jsonl warning names (its folder holds nothing else) is not counted again in the warning line, when
-    // another argument reaches it too, before or after
-    const hint = 'Claude Code keeps transcripts in ~/.claude/projects/<project>/<session>.jsonl.';
-    const q = join(dir, 'q'), only = join(q, 'only');
-    mkdirSync(only, { recursive: true });
-    assert.equal(spawnSync('mkfifo', [join(only, 'pipe.jsonl')]).status, 0);
-    writeFileSync(join(q, 'real.jsonl'), sessionWith([['zqk14word', 'ok']]));
-    for (const args of [[only, q], [q, only]]) {
-      const r = ltms(['search', 'zqk14word', ...args]);
-      assert.equal(r.code, 0, r.err);
-      assert.deepEqual(warnings(r, 'search'), [`ltms search: warning: '${only}' holds no .jsonl file at any depth (1 entry named .jsonl there is not a regular file, such as a pipe or a socket, and was not read), so nothing in it is searched. ${hint}`], args.join(' '));
-    }
+  } finally { rm(dir); }
+});
+
+test("search (0.3.1, k14): a directory met again is counted by the directory it was met in and its name, once however many arguments reach it, by search and index as by shapes (a stubbed stat)", () => {
+  const dir = tmp();
+  try {
     // a directory met again (a stubbed stat and lstat: loop and loop2 report A's device and inode, as a bind mount of A
     // would): with A given once, twice, or twice spelled apart (A, then A/.), 2 directories
     const A = join(dir, 'A');
@@ -2468,7 +2516,7 @@ test("search (0.3.1, k14): every count of the walk is of distinct paths: a symbo
       for (const cmd of ['search', 'index', 'shapes']) {
         const r = ltms(cmd === 'search' ? ['search', 'zqk14word', ...args] : [cmd, ...args], { node: ['-r', stub], env });
         assert.equal(r.code, 0, `${cmd} ${args.length}: ${r.err}`);
-        assert.deepEqual(warnings(r, cmd), [again(cmd)], `${cmd}, A given as ${args.map((x) => x.slice(dir.length)).join(' and ')}`);
+        assert.deepEqual(warningsOf(r, cmd), [again(cmd)], `${cmd}, A given as ${args.map((x) => x.slice(dir.length)).join(' and ')}`);
       }
     }
   } finally { rm(dir); }

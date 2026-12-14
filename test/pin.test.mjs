@@ -85,7 +85,7 @@ const NOT_SHAPED = {
   [`${P}/README.txt`]: 'a project file',
   ['stray.txt']: 'directly under the root',
 };
-const BASE_SKIPPED = { notSessionShaped: 5, symlinks: 1, memory: 1, git: 1 };
+const BASE_SKIPPED = { notSessionShaped: 5, symlinks: NO_LINKS ? 0 : 1, memory: 1, git: 1 };
 const counts = (o) => ({ seen: 0, new: 0, grown: 0, rewritten: 0, unchanged: 0, notCopied: 0, failed: 0, ...o });
 
 function tree() {
@@ -96,7 +96,7 @@ function tree() {
   for (const [rel, c] of Object.entries({ ...PINNED, ...NOT_SHAPED })) put(rel, c);
   put(`${P}/memory/MEMORY.md`, 'an invented memory');      // a memory directory: counted, not followed
   put(`${P}/raw/.git/HEAD`, 'ref: refs/heads/main\n');     // a .git directory: counted, not followed
-  symlinkSync('sess-named.jsonl', src(`${P}/link.jsonl`)); // a symlink: counted, not followed
+  if (!NO_LINKS) symlinkSync('sess-named.jsonl', src(`${P}/link.jsonl`)); // a symlink: counted, not followed
   return {
     tmp, config, root, to, src, put,
     pin: (rel) => join(to, ...rel.split('/')),
@@ -412,7 +412,7 @@ test('pin, a file growing between the stat and the read: the copy is a whole-lin
 
 // ---- the selection ------------------------------------------------------------------------------------------------
 
-test('pin, selection: a given <sid>.jsonl pins its <sid>/; a session directory, a project directory or a file pins what is under it; overlapping paths count once', async () => {
+test('pin, selection: a given <sid>.jsonl pins its <sid>/; a session directory, a project directory or a file pins what is under it; overlapping paths count once', { skip: NO_LINKS }, async () => {
   const t = tree();
   try {
     const sa = `${P}/${SA}`, to = (n) => ({ to: `${t.to}-${n}` });
@@ -455,7 +455,7 @@ test('pin, paths resolve against the current directory, and rel is measured from
   } finally { process.chdir(cwd); t.clean(); }
 });
 
-test("pin, the default root is <config>/projects: $CLAUDE_CONFIG_DIR, else (also when it is empty) the home directory's .claude", async () => {
+test("pin, the default root is <config>/projects: $CLAUDE_CONFIG_DIR, else (also when it is empty) the home directory's .claude", { skip: NO_LINKS }, async () => {
   const t = tree(), saved = { c: process.env.CLAUDE_CONFIG_DIR, ...homeNow() };
   try {
     process.env.CLAUDE_CONFIG_DIR = t.config;
@@ -509,7 +509,7 @@ test('pin, refusals: each with its reason and the input echoed, and nothing writ
   } finally { t.clean(); }
 });
 
-test('pin, inside is measured on real paths: through a symlink to the config directory, not by a shared name prefix, a child named ..x, and without case on darwin and win32', async () => {
+test('pin, inside is measured on real paths: through a symlink to the config directory, not by a shared name prefix, a child named ..x, and without case on darwin and win32', { skip: NO_LINKS }, async () => {
   const t = tree();
   try {
     const link = join(t.tmp, 'cfglink');
@@ -2415,7 +2415,7 @@ test('ltms pin with a FIFO at the lock: it does not wait on it; a failure, op lo
   } finally { t.clean(); }
 });
 
-test('pin, a symbolic link at the lock: a failure, op lock, not-a-regular-file, and the file it leads to is untouched; --check does not wait on a FIFO or a link at the lock, and says what it is (final[1])', { skip: (NO_LINKS || NO_FIFOS) && 'needs symbolic links and FIFOs' }, async () => {
+test('pin, a symbolic link at the lock: a failure, op lock, not-a-regular-file, and the file it leads to is untouched; --check does not wait on a FIFO or a link at the lock, and says what it is (final[1])', { skip: NO_LINKS }, async () => {
   const t = tree();
   try {
     await pinPaths([t.root], t.opts());
@@ -2433,6 +2433,7 @@ test('pin, a symbolic link at the lock: a failure, op lock, not-a-regular-file, 
     assert.ok(Date.now() - t0 < 4000, `the check waited ${Date.now() - t0} ms`);
     checkClean(k);
     assert.deepEqual([k.lock, k.notices], [null, [`'${lockOf(t)}' is a symbolic link, so it is not read as a pin's lock; a pin fails at it (not-a-regular-file) until it is gone. See what it is: ls -l '${lockOf(t)}'`]]);
+    if (NO_FIFOS) return;
     rmSync(lockOf(t));
     mkfifo(lockOf(t));
     const f = ranTo(childModule(`process.stdout.write(JSON.stringify(await checkPin(${JSON.stringify(t.to)})));`));
@@ -2456,8 +2457,8 @@ test("pin, a FIFO put at the lock's name while the pin runs: the lock no longer 
   } finally { t.clean(); }
 });
 
-test("pin, a kept copy's name that is a symbolic link or a FIFO: a failure, op keep, not-a-regular-file; the copy is left as it was, and what the link leads to is untouched (final[1])", { skip: (NO_LINKS || NO_FIFOS) && 'needs symbolic links and FIFOs' }, async () => {
-  for (const kind of ['link', 'fifo']) {
+test("pin, a kept copy's name that is a symbolic link or a FIFO: a failure, op keep, not-a-regular-file; the copy is left as it was, and what the link leads to is untouched (final[1])", { skip: NO_LINKS }, async () => {
+  for (const kind of NO_FIFOS ? ['link'] : ['link', 'fifo']) {
     const t = tree();
     try {
       await pinPaths([t.root], t.opts());
@@ -2507,8 +2508,8 @@ test('pin, waiting for a lock held by a running pin: SIGINT, SIGTERM and SIGHUP 
   }
 });
 
-test('pin: a --to that is a symbolic link to nothing, or a FIFO, is refused (to-not-a-directory), before anything is written (final[3], adopted from to-not-a-directory.test.mjs)', { skip: (NO_LINKS || NO_FIFOS) && 'needs symbolic links and FIFOs' }, async () => {
-  for (const [kind, plant, said] of [['a symbolic link to nothing', (to, t) => symlinkSync(join(t.tmp, 'nowhere'), to), 'a symbolic link that leads to nothing'], ['a FIFO', (to) => mkfifo(to), 'a socket, a FIFO or a device']]) {
+test('pin: a --to that is a symbolic link to nothing, or a FIFO, is refused (to-not-a-directory), before anything is written (final[3], adopted from to-not-a-directory.test.mjs)', { skip: NO_LINKS }, async () => {
+  for (const [kind, plant, said] of [['a symbolic link to nothing', (to, t) => symlinkSync(join(t.tmp, 'nowhere'), to), 'a symbolic link that leads to nothing'], ...(NO_FIFOS ? [] : [['a FIFO', (to) => mkfifo(to), 'a socket, a FIFO or a device']])]) {
     const t = tree();
     try {
       plant(t.to, t);
@@ -2857,8 +2858,8 @@ test('check: a .jsonl longer only by an unfinished line that cannot be opened fo
   } finally { t.clean(); }
 });
 
-test('ltms pin --check, a PINS.log that is a FIFO, a symbolic link or a directory: refused (exit 2), and the next command looks at it with ls -l, which reads nothing through it (S358 last fix [2])', { skip: (NO_LINKS || NO_FIFOS) && 'needs symbolic links and FIFOs' }, () => {
-  const kinds = [['FIFO', (p) => mkfifo(p), 'is not a regular file (it is a FIFO)'], ['link', (p, t) => symlinkSync(join(t.tmp, 'elsewhere.log'), p), 'is a symbolic link'],
+test('ltms pin --check, a PINS.log that is a FIFO, a symbolic link or a directory: refused (exit 2), and the next command looks at it with ls -l, which reads nothing through it (S358 last fix [2])', () => {
+  const kinds = [...(NO_FIFOS ? [] : [['FIFO', (p) => mkfifo(p), 'is not a regular file (it is a FIFO)']]), ...(NO_LINKS ? [] : [['link', (p, t) => symlinkSync(join(t.tmp, 'elsewhere.log'), p), 'is a symbolic link']]),
     ['directory', (p) => mkdirSync(p), 'is not a regular file (it is a directory)']];
   for (const [kind, plant, said] of kinds) {
     const t = tree();

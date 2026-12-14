@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { NO_FIFOS, NO_RENAME_OVER_OPEN, NO_SH, quotedWord, sh as inSh, WIN } from './platform.mjs';
+import { NO_FIFOS, NO_SH, quotedWord, sh as inSh, WIN } from './platform.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
@@ -528,12 +528,14 @@ test('records (S375, O16): a file that holds more than the size it had when it w
   assert.match(r.stderr, /warning: '\/proc\/version' holds more than the 0 bytes it had when it was opened .*the records are of its first 0 bytes/);
 });
 
-test('records (S375, O8): a path that names another file by the end (renamed over between the reads) is said on stderr; the records are of the file as opened', { skip: NO_RENAME_OVER_OPEN }, () => {
+test('records (S375, O8): a path that names another file by the end (renamed over between the reads) is said on stderr; the records are of the file as opened', () => {
   const d = tmp(), f = synthetic(d), other = join(d, 'other.jsonl');
   writeFileSync(other, '{"type":"x"}\n');
+  // Windows refuses a rename over a file that is open, and lets the open file be renamed away first
+  const away = WIN ? `fs.renameSync(${JSON.stringify(f)}, ${JSON.stringify(`${f}.away`)}); ` : '';
   const mod = importModule(d, 'swap.mjs', [
     'const readSync = fs.readSync; let starts = 0;',
-    `fs.readSync = (fd, buf, off, len, pos) => { if (pos === 0 && ++starts === 2) fs.renameSync(${JSON.stringify(other)}, ${JSON.stringify(f)}); return readSync(fd, buf, off, len, pos); };`,
+    `fs.readSync = (fd, buf, off, len, pos) => { if (pos === 0 && ++starts === 2) { ${away}fs.renameSync(${JSON.stringify(other)}, ${JSON.stringify(f)}); } return readSync(fd, buf, off, len, pos); };`,
   ].join('\n'));
   const r = spawnSync(process.execPath, ['--import', mod, CLI, 'records', f], { encoding: 'utf8', maxBuffer: 64 << 20 });
   assert.equal(r.status, 0, r.stderr);

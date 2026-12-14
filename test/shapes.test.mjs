@@ -23,7 +23,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { validate, validateText } from './shapes-validate.mjs';
-import { NO_FIFOS, NO_LINKS, quotedWord, WIN } from './platform.mjs';
+import { NO_BYTE_NAMES, NO_FIFOS, NO_LINKS, quotedWord, WIN } from './platform.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
@@ -638,7 +638,7 @@ test('shapes: usage errors: exit 2, nothing on stdout, and the message names wha
   assert.match(dash.err, /cannot read '-zq-missing\.jsonl'/);
 });
 
-test('shapes: what it reads: every .jsonl under a directory, at any depth; symbolic links met there counted, not followed; a directory or a file met twice read once; a file named, whatever its name', () => {
+test('shapes: what it reads: every .jsonl under a directory, at any depth; symbolic links met there counted, not followed; a directory or a file met twice read once; a file named, whatever its name', { skip: NO_LINKS }, () => {
   const dir = tmp();
   try {
     mkdirSync(join(dir, 'p', 'deep', 'er'), { recursive: true });
@@ -1752,7 +1752,7 @@ test("shapes: an entry named .jsonl under a directory that is not a regular file
 // twin symbolic link was followed. Directories are now listed with names as bytes: a name that survives UTF-8 is read
 // by it, and any other (a directory, or a name ending in .jsonl) is reported as search reports one, its bytes written
 // as \xHH, and counted as failed; its symbolic links are counted, never followed.
-test("shapes: a name under a directory that is not valid UTF-8 is reported by its bytes (as \\xHH) and counted as failed, never opened by a decoded name: alone, and beside a twin whose valid name decodes the same (a file, a directory, a symbolic link)", { skip: process.platform !== 'linux' && 'names that are not UTF-8 are made here on Linux' }, () => {
+test("shapes: a name under a directory that is not valid UTF-8 is reported by its bytes (as \\xHH) and counted as failed, never opened by a decoded name: alone, and beside a twin whose valid name decodes the same (a file, a directory, a symbolic link)", { skip: NO_BYTE_NAMES }, () => {
   const dir = tmp();
   try {
     const BSLASH = String.fromCharCode(92), FFFD = String.fromCharCode(0xfffd);
@@ -1858,13 +1858,13 @@ test('shapes (S375, G3\'s new issue): the receiver\'s validator runs from a fold
     const v = join(spaced, 'shapes-validate.mjs');
     copyFileSync(join(root, 'test', 'shapes-validate.mjs'), v);
     const link = join(d, 'linked-validate.mjs');
-    symlinkSync(v, link);
+    if (!NO_LINKS) symlinkSync(v, link);
     // a report whose first line carries a word outside the language
     const report = join(d, 'planted.jsonl');
     const r0 = spawnSync(process.execPath, [CLI, 'shapes', ...CC], { encoding: 'utf8', cwd: root });
     assert.equal(r0.status, 0, r0.stderr);
     writeFileSync(report, r0.stdout.replace('"format":"ltms-shapes/0"', '"format":"zqplantedtoken"'));
-    for (const script of [v, link]) {
+    for (const script of NO_LINKS ? [v] : [v, link]) {
       const r = spawnSync(process.execPath, [script, report, DOCS], { encoding: 'utf8' });
       assert.equal(r.status, 1, `${script}: status ${r.status}, stderr ${JSON.stringify(r.stderr)}`);
       assert.match(r.stderr, /token\(s\) outside the language/, script);
