@@ -5379,7 +5379,8 @@ test('pin, a file system that has no hard links (a stubbed linkSync: FAT and exF
         fs.${call} = (a, b, ...rest) => { if (/\\.ltms-pin\\.lock/.test(String(${call === 'linkSync' ? 'b' : 'a'}))) throw Object.assign(new Error('${code}'), { code: '${code}', syscall: '${call === 'linkSync' ? 'link' : 'open'}', errno: -1 }); return real(a, b, ...rest); };` }));
       const what = `${platform}, ${call} ${code}`;
       assert.deepEqual([r.k, r.failures], ['pinned', [{ path: lockOf(t), rel: null, op: 'lock', code }]], what);
-      assert.deepEqual(r.notices, where === null ? [] : [said(t, code, where)], what);
+      // (on Windows a directory shows as open to all, which the rules of the other two systems say)
+      assert.deepEqual(r.notices.filter((n) => !(WIN && n.includes('is open to other users'))), where === null ? [] : [said(t, code, where)], what);
       assert.deepEqual(readdirSync(t.to), [], `${what}: nothing is left there`);
     } finally { t.clean(); }
   }
