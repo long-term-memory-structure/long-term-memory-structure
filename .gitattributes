@@ -1,0 +1,2 @@
+# dist/ is what `npm run build` writes from src/: GitHub leaves it out of the language count and folds it in a diff
+dist/** linguist-generated=true
