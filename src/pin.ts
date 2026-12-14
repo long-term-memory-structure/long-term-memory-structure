@@ -1020,8 +1020,8 @@ class LockLost extends Error {
 type Acquired = { k: 'held'; held: Held; takeover: PinLockHolder | null } | PinBusy | { k: 'failed'; failure: PinFailure; noLinks?: boolean }
   | { k: 'stopped' };
 /** What a hard link fails with where the file system has none: on Linux EPERM (FAT, exFAT: run), on macOS ENOTSUP (its
- *  manual), on Windows EISDIR, the name libuv gives to an invalid function (nodejs/node issue 65817, exFAT). EPERM is what
- *  Windows gives for a link that is not allowed. */
+ *  manual, under linkat: not run), on Windows EISDIR, the name libuv gives to an invalid function (nodejs/node issue 65817,
+ *  exFAT: not run). EPERM is what Windows gives for a link that is not allowed. */
 const NO_LINKS: ReadonlySet<string> = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP']), NO_LINKS_ON_WINDOWS: ReadonlySet<string> = new Set(['EISDIR', 'ENOTSUP']);
 /** Set by the signal listeners of a run, and read between two steps of it. */
 interface Stop { signal: NodeJS.Signals | null }

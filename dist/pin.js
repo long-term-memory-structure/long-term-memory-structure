@@ -825,8 +825,8 @@ class LockLost extends Error {
     }
 }
 /** What a hard link fails with where the file system has none: on Linux EPERM (FAT, exFAT: run), on macOS ENOTSUP (its
- *  manual), on Windows EISDIR, the name libuv gives to an invalid function (nodejs/node issue 65817, exFAT). EPERM is what
- *  Windows gives for a link that is not allowed. */
+ *  manual, under linkat: not run), on Windows EISDIR, the name libuv gives to an invalid function (nodejs/node issue 65817,
+ *  exFAT: not run). EPERM is what Windows gives for a link that is not allowed. */
 const NO_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP']), NO_LINKS_ON_WINDOWS = new Set(['EISDIR', 'ENOTSUP']);
 /** Takes <to>/.ltms-pin.lock: its content (pid, host, started) is written and fsynced in a temp file first, and the
  *  temp file is then linked to the lock's name, which fails when the lock exists, so a lock is never seen empty. A
