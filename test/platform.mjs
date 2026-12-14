@@ -6,11 +6,15 @@
 // Not a test file: package.json's scripts.test does not name it.
 
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join, sep } from 'node:path';
 
 export const WIN = process.platform === 'win32';
+// The tests compare paths with the real ones, and the temporary folder can have another name: a Mac's stands behind a link
+// (/var, /private/var), and Windows can give its own cut short (RUNNER~1). It is named by its real path, here and in every
+// process a test starts.
+for (const k of WIN ? ['TEMP', 'TMP'] : ['TMPDIR']) process.env[k] = realpathSync.native(tmpdir());
 const tmp = () => mkdtempSync(join(tmpdir(), 'ltms-platform-'));
 const rm = (d) => rmSync(d, { recursive: true, force: true });
 
