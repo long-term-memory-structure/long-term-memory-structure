@@ -1,0 +1,383 @@
+// What ltms does on Windows, held on every system: the functions of src/shell.ts called with the platform they take, the pin
+// library with options.platform, and the commands under a preload that says process.platform is win32 (as sieve.test.mjs's
+// [B9] does; the paths stay this system's). On Windows the same tests run without the pretence, and what only its disk and
+// its shells can show is in the other test files, run there. The expectations are written from the README, the CHANGELOG
+// and src/shell.ts's own sentences, never by calling ltms; a quoted word is also read back by the shells there are here,
+// which is what it is for.
+//
+// LTMS_CLI=<path to a cli.js> runs the same tests against another build (with its shell.js and pin.js beside it).
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, join, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { closeToReading, homeEnv, NO_CLOSING, NO_RAW_NAMES, NO_SH, notUtf8, POWERSHELLS, powershell, reopen, sh, WIN } from './platform.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url)), root = join(here, '..');
+const CLI = process.env.LTMS_CLI || join(root, 'dist', 'cli.js');
+const lib = (f) => import(pathToFileURL(join(dirname(CLI), f)).href);
+const { dashFor, givenPath, givenPaths, quoted, shellWord, windowsPath } = await lib('shell.js');
+const { checkPin, pinPaths } = await lib('pin.js');
+process.env.CLAUDE_CONFIG_DIR = join(tmpdir(), `ltms-windows-test-no-config-${process.pid}`);   // never the real one
+delete process.env.LTMS_CACHE;
+
+const cp = (...c) => String.fromCodePoint(...c);
+const BS = cp(0x5c), TICK = cp(0x60), CURLY = cp(0x2019);   // a typographic apostrophe, which PowerShell reads as a single quote
+const tmp = () => mkdtempSync(join(tmpdir(), 'ltms-windows-'));
+const rm = (d) => rmSync(d, { recursive: true, force: true });
+/** One whole line of a transcript: an invented prompt. */
+const LINE = (text) => JSON.stringify({ type: 'user', uuid: `u-${text}`, parentUuid: null, sessionId: 's', timestamp: '2026-03-01T00:00:00.000Z', message: { role: 'user', content: text } }) + '\n';
+
+/** ltms run as on Windows: on another system by a preload that says so (its paths stay this system's). `patch`: more code
+ *  for the preload, with fs in scope. */
+function asWindows(args, { patch = '', dir, ...opts } = {}) {
+  const f = join(dir, 'as-windows.mjs');
+  writeFileSync(f, ["import fs from 'node:fs';", "import { syncBuiltinESMExports } from 'node:module';",
+    "Object.defineProperty(process, 'platform', { value: 'win32', configurable: true, enumerable: true });", patch, 'syncBuiltinESMExports();', ''].join('\n'));
+  const r = spawnSync(process.execPath, ['--import', pathToFileURL(f).href, CLI, ...args], { encoding: 'utf8', timeout: 60000, maxBuffer: 1 << 26, ...opts });
+  return { code: r.status, out: r.stdout, err: r.stderr };
+}
+
+// ---- src/shell.ts --------------------------------------------------------------------------------------------------
+
+/** Words, each with the form a command for Windows gives it: single quotes; double quotes when it holds a single quote (or
+ *  a typographic one); and as bash reads it when between double quotes one of the two shells would not read it as itself. */
+const WORDS = [
+  [`C:${BS}Users${BS}me`, `'C:${BS}Users${BS}me'`],
+  [`${BS}${BS}server${BS}share${BS}`, `'${BS}${BS}server${BS}share${BS}'`],
+  ['$HOME "x" `y` !z', "'$HOME \"x\" `y` !z'"],
+  ['', "''"],
+  [`C:${BS}Users${BS}O'Brien`, `"C:${BS}Users${BS}O'Brien"`],
+  [`it${CURLY}s`, `"it${CURLY}s"`],
+  ["O'Brien $HOME", `'O'${BS}''Brien $HOME'`],
+  [`O'Brien ${TICK}x${TICK}`, `'O'${BS}''Brien ${TICK}x${TICK}'`],
+  ["O'Brien !x", `'O'${BS}''Brien !x'`],
+  ["O'Brien \"x\"", `'O'${BS}''Brien "x"'`],
+  [`${BS}${BS}server${BS}O'Brien`, `'${BS}${BS}server${BS}O'${BS}''Brien'`],
+  [`O'Brien${BS}`, `'O'${BS}''Brien${BS}'`],
+];
+
+test('shell.ts, a word quoted for Windows: one quoted word, its backslashes as they are; between double quotes when it holds a single quote; as bash reads it when those would change it too; each read back by sh as the word it was, and the first two forms by a PowerShell where there is one', (t) => {
+  for (const [word, form] of WORDS) assert.equal(quoted(word, 'win32'), form, word);
+  if (!NO_SH) for (const [word, form] of WORDS) assert.equal(sh(`printf '%s|' ${form}`).stdout, `${word}|`, `sh reads ${form}`);
+  if (!POWERSHELLS.length) t.diagnostic('no PowerShell here: the words are not read back by one');
+  for (const shell of POWERSHELLS) for (const [word, form] of WORDS.filter((w) => !w[1].includes(`'${BS}''`))) {
+    assert.equal(powershell(`[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Write((${form}))`, { shell }).stdout, word, `${shell} reads ${form}`);
+  }
+});
+
+test('shell.ts, a word quoted for Linux and macOS: every single quote and every backslash outside the quotes; read back by sh as the word it was', () => {
+  for (const platform of ['linux', 'darwin']) {
+    assert.equal(quoted(`a'b${BS}c`, platform), `'a'${BS}''b'${BS}${BS}'c'`);
+    if (!NO_SH && !WIN) for (const [word] of WORDS) assert.equal(sh(`printf '%s|' ${quoted(word, platform)}`).stdout, `${word}|`, word);
+  }
+});
+
+test('shell.ts, a word left bare: on Windows one that starts with a letter, _ or a path\'s /, ./ or ../, and holds no comma; elsewhere one that does not start with -, = or %', () => {
+  const bare = { win32: ['proj', './x', '../x', '/c/x', '_a', 'a-b.c', 'a=b', 'a%b'], linux: ['proj', './x', '/tmp/x', '007', '@me', 'a,b', 'a=b', 'a%b'] };
+  const not = { win32: ['007', '@me', 'a,b', '-x', '=eq', '%self', '~', '', 'a b', '$x', `C:${BS}x`, '.x'], linux: ['-x', '=eq', '%self', '~', '', 'a b', '$x', `a${BS}b`] };
+  for (const platform of ['win32', 'linux']) {
+    for (const w of bare[platform]) assert.equal(shellWord(w, platform), w, platform);
+    for (const w of not[platform]) assert.equal(shellWord(w, platform), quoted(w, platform), `${platform}: ${w}`);
+  }
+  assert.deepEqual(['win32', 'linux', 'darwin'].map((p) => dashFor(['a', '-b'], p)), [" '--'", ' --', ' --']);
+  assert.deepEqual(['win32', 'linux'].map((p) => dashFor(['a', 'b-c'], p)), ['', '']);
+  assert.deepEqual([windowsPath('-x'), windowsPath('x-y')], [`'.${BS}-x'`, "'x-y'"]);
+});
+
+test('shell.ts, a ~ that starts a path: the home directory on Windows, alone or before / or a backslash; elsewhere it is the shell\'s, and one that arrives is a name', () => {
+  assert.equal(givenPath('~', 'win32'), join(homedir()));
+  assert.equal(givenPath('~/a/b', 'win32'), join(homedir(), 'a', 'b'));
+  assert.equal(givenPath(`~${BS}a`, 'win32'), join(homedir(), 'a'));
+  for (const p of ['~me/a', 'a/~', './~', '', '-']) assert.equal(givenPath(p, 'win32'), p);
+  for (const platform of ['linux', 'darwin']) for (const p of ['~', '~/a']) { assert.equal(givenPath(p, platform), p); assert.deepEqual(givenPaths([p], platform), [p]); }
+});
+
+test('shell.ts, a * or ? in a path\'s last part: on Windows the names it matches, sorted, * any characters, ? one, without case, a name that starts with . only by a part that does; a pattern that matches nothing stays as given; elsewhere it is the shell\'s, and one that arrives is a name', () => {
+  const d = tmp();
+  try {
+    for (const n of ['a1.jsonl', 'B2.JSONL', 'a12.jsonl', '.hidden.jsonl', 'b(1)+[x].jsonl', 'notes.txt', 'ajsonl']) writeFileSync(join(d, n), 'x');
+    const at = (...names) => names.map((n) => `${d}/${n}`), win = (p) => givenPaths([`${d}/${p}`], 'win32');
+    assert.deepEqual(win('*.jsonl'), at('B2.JSONL', 'a1.jsonl', 'a12.jsonl', 'b(1)+[x].jsonl'));
+    assert.deepEqual(win('A?.jsonl'), at('a1.jsonl'));
+    assert.deepEqual(win('.*.jsonl'), at('.hidden.jsonl'));
+    assert.deepEqual(win('b(1)+[x]*'), at('b(1)+[x].jsonl'));
+    for (const p of ['none*', 'a1.jsonl', 'gone/x.jsonl']) assert.deepEqual(win(p), at(p));
+    assert.deepEqual(givenPaths([`${d}/gone/*.jsonl`, `${d}/*.txt`], 'win32'), [`${d}/gone/*.jsonl`, `${d}/notes.txt`]);
+    for (const platform of ['linux', 'darwin']) assert.deepEqual(givenPaths([`${d}/*.jsonl`], platform), [`${d}/*.jsonl`]);
+  } finally { rm(d); }
+});
+
+// ---- the commands ----------------------------------------------------------------------------------------------------
+
+test('every --help on Windows ends with what differs there (a ~, a * or ?, whose the other commands are), in at most 80 columns; pin\'s says what holds there of modes and signals; elsewhere none names it', () => {
+  const dir = tmp();
+  try {
+    for (const c of [[], ['search'], ['index'], ['skeleton'], ['stats'], ['pin'], ['shapes'], ['records'], ['skill']]) {
+      const there = asWindows([...c, '--help'], { dir }), what = ['ltms', ...c].join(' ');
+      assert.equal(there.code, 0, what);
+      const last = there.out.slice(there.out.lastIndexOf('\nOn Windows: '));
+      assert.match(last, /^\nOn Windows: a ~ that starts a path is your home directory, and a \* or \? in a\npath's last part stands for the names it matches: ltms reads both itself[^]*\.\n$/, what);
+      assert.deepEqual(last.split('\n').filter((l) => l.length > 80), [], what);
+      if (!WIN) assert.ok(!spawnSync(process.execPath, [CLI, ...c, '--help'], { encoding: 'utf8' }).stdout.includes('On Windows:'), what);
+    }
+    const pin = asWindows(['pin', '--help'], { dir }).out.replace(/\s+/g, ' ');
+    assert.ok(pin.includes('A file has no mode on Windows: who may read the copies is what the access list of <dir> says') && !pin.includes('directories are 0700'), 'the modes');
+    assert.ok(pin.includes('Ctrl+C, or closing the console window, stops a pin between two files') && !pin.includes('SIGINT, SIGTERM or SIGHUP stops a pin'), 'the signals');
+  } finally { rm(dir); }
+});
+
+test('on Windows every command reads a * in the last part of a path itself, and elsewhere none does', () => {
+  const dir = tmp();
+  try {
+    const p = join(dir, 'projects', 'p');
+    mkdirSync(p, { recursive: true });
+    for (const n of ['aaaaaaaa', 'bbbbbbbb']) writeFileSync(join(p, `${n}.jsonl`), LINE(`zqvword ${n}`));
+    const all = `${p}/*.jsonl`, one = `${p}/a*.jsonl`;
+    const read = {
+      skeleton: [['skeleton', all], (r) => r.out.split('\n').filter((l) => l.includes('"k":"turn"')).length === 2],
+      stats: [['stats', all], (r) => r.out.split('\n').filter(Boolean).length === 2],
+      search: [['search', 'zqvword', all], (r) => JSON.parse(r.out.split('\n')[0]).files.read === 2],
+      index: [['index', all], (r) => JSON.parse(r.out.split('\n')[0]).files.read === 2],
+      shapes: [['shapes', all], (r) => /^ltms shapes: 2 files read \(0 failed\)/m.test(r.err)],
+      records: [['records', one], (r) => /1 line read/.test(r.err)],
+      pin: [['pin', all, '--to', join(dir, 'pins'), '--root', join(dir, 'projects')], (r) => JSON.parse(r.out.split('\n')[0]).files.new === 2],
+    };
+    for (const [c, [args, whole]] of Object.entries(read)) {
+      const r = asWindows(args, { dir });
+      assert.equal(r.code, 0, `${c}: ${r.err}`);
+      assert.ok(whole(r), `${c}: ${r.out.slice(0, 300)} ${r.err.slice(0, 300)}`);
+      if (WIN) continue;
+      const here = spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8' });
+      assert.notEqual(here.status, 0, `${c}: a name that holds a * is not there`);
+    }
+    // two files for records, which takes one: the message counts the files, not the pattern
+    assert.match(asWindows(['records', all], { dir }).err, /give one transcript \(2 were given\)/);
+  } finally { rm(dir); }
+});
+
+test('on Windows a ~ that starts --to, --root, --check, --vocabulary or a path is the home directory: nothing is made in a directory named ~', () => {
+  const dir = tmp();
+  try {
+    const home = join(dir, 'home'), p = join(home, 'projects', 'proj'), cwd = join(dir, 'cwd');
+    mkdirSync(p, { recursive: true }); mkdirSync(cwd);
+    writeFileSync(join(p, 'aaaaaaaa.jsonl'), LINE('zqvword'));
+    writeFileSync(join(home, 'own.json'), readFileSync(join(root, 'vocab', 'claude-code.docs.json')));
+    const opts = { dir, cwd, env: { ...process.env, ...homeEnv(home) } };
+    const pin = asWindows(['pin', '~/projects/proj', '--to', '~/claude-pins', '--root', '~/projects'], opts);
+    assert.equal(pin.code, 0, pin.err);
+    assert.deepEqual([readdirSync(cwd), readdirSync(join(home, 'claude-pins')).sort()], [[], ['PINS.log', 'proj']]);
+    const check = asWindows(['pin', '--check', '~/claude-pins', '--root', '~/projects'], opts);
+    assert.equal(check.code, 0, check.err);
+    const report = asWindows(['shapes', '~/projects/proj', '--vocabulary', '~/own.json'], opts);
+    assert.equal(report.code, 0, report.err);
+    writeFileSync(join(home, 'report.txt'), report.out);
+    const read = asWindows(['shapes', '--check', '~/report.txt', '--vocabulary', '~/own.json'], opts);
+    assert.equal(read.code, 0, read.err);
+  } finally { rm(dir); }
+});
+
+test('on Windows a path in a printed command is one quoted word, never a quoted part and a bare one, and a separator at a folder\'s end is not doubled: the .jsonl files of a folder, records\' loop, and the files of the line that installs the skill', () => {
+  const dir = tmp();
+  try {
+    const p = join(dir, 'a folder');
+    mkdirSync(p);
+    if (!WIN) mkdirSync(`${p}${BS}`);   // elsewhere a name can end in a backslash: the same argument names a folder on every system
+    for (const end of ['', '/', '//', BS]) {
+      assert.ok(asWindows(['stats', `${p}${end}`], { dir }).err.includes(`e.g. ltms stats '${p}${sep}*.jsonl'\n`), `stats, a folder that ends in '${end}'`);
+      assert.ok(asWindows(['records', `${p}${end}`], { dir }).err.includes(`For a folder, in Git Bash: mkdir -p records;`) && asWindows(['records', `${p}${end}`], { dir }).err.includes(`for f in '${p}'/*.jsonl; do`), `records, a folder that ends in '${end}'`);
+    }
+    const skill = join(p, 'skills', 'ltms'), file = (n) => `'${join(skill, n)}'`;
+    const line = asWindows(['skill'], { dir, env: { ...process.env, CLAUDE_CONFIG_DIR: p } }).err.split('\n')[0];
+    assert.ok(line.includes(`: mkdir -p '${skill}' && npx `) && line.endsWith(` skill > ${file('SKILL.md.tmp')} && mv ${file('SKILL.md.tmp')} ${file('SKILL.md')}`), line);
+  } finally { rm(dir); }
+});
+
+test('two spellings of one path that differ in case are one file on Windows, so they are no two files with one prefix; elsewhere they are two', () => {
+  const dir = tmp();
+  try {
+    const a = join(dir, '12345678-one.jsonl'), b = join(dir, '12345678-ONE.jsonl');
+    for (const f of [a, b]) writeFileSync(f, LINE('x'));   // two files where the disk tells case apart
+    assert.doesNotMatch(asWindows(['stats', a, b], { dir }).err, /12345678/);
+    if (process.platform === 'linux') assert.match(spawnSync(process.execPath, [CLI, 'stats', a, b], { encoding: 'utf8' }).stderr, /12345678/);
+  } finally { rm(dir); }
+});
+
+test('on Windows a file given twice, in two spellings that differ by case, is read once: it is known by its name as the disk has it, which realpathSync.native gives there (elsewhere a stubbed one), and realpathSync does not', () => {
+  const dir = tmp();
+  try {
+    const names = ['Session-One.jsonl', 'session-one.jsonl', 'SESSION-ONE.JSONL'].map((n) => join(dir, n));
+    for (const f of names) writeFileSync(f, LINE('zqvword'));   // three files where the disk tells case apart
+    const patch = WIN ? '' : 'const native = fs.realpathSync.native; fs.realpathSync.native = (p) => native(p).toLowerCase();';
+    for (const c of [['search', 'zqvword'], ['index']]) {
+      const r = asWindows([...c, ...names], { dir, patch });
+      assert.deepEqual([r.code, JSON.parse(r.out.split('\n')[0]).files.read], [0, 1], `${c[0]}: ${r.err}`);
+    }
+  } finally { rm(dir); }
+});
+
+test('on Windows a name that is not whole UTF-16 (half a surrogate pair, which the disk keeps) is reported by its bytes and counted as failed, with the ls that lists it', { skip: NO_RAW_NAMES }, () => {
+  const dir = tmp();
+  try {
+    const p = join(dir, 'p');
+    mkdirSync(p);
+    const bytes = Buffer.from([0xed, 0xa0, 0x80]);   // half a surrogate pair, as Node gives it: a name on Windows, and bytes as any on Linux
+    if (WIN) assert.deepEqual(notUtf8(), bytes);
+    writeFileSync(Buffer.concat([Buffer.from(join(p, 'x')), bytes, Buffer.from('.jsonl')]), LINE('zqvword'));
+    for (const c of [['search', 'zqvword'], ['index'], ['shapes']]) {
+      const r = asWindows([...c, p], { dir });
+      assert.equal(r.code, 1, r.err);
+      assert.ok(r.err.includes(`x${BS}xed${BS}xa0${BS}x80.jsonl'`), r.err);
+      assert.ok(r.err.includes(`; ls '${p}' lists it.`), r.err);
+    }
+  } finally { rm(dir); }
+});
+
+test('records: a reader that stopped is EPIPE, and EOF on Windows: both are put in words (a stubbed writeSync)', () => {
+  const dir = tmp();
+  try {
+    const f = join(dir, 'aaaaaaaa.jsonl');
+    writeFileSync(f, LINE('x'));
+    for (const code of ['EPIPE', 'EOF']) {
+      const r = asWindows(['records', f], { dir, patch: `const w = fs.writeSync; fs.writeSync = (fd, ...a) => { if (fd === 1) throw Object.assign(new Error('${code}'), { code: '${code}' }); return w(fd, ...a); };` });
+      assert.equal(r.code, 1);
+      assert.ok(r.err.includes(`writing them to stdout failed (${code}: the reader stopped before the end) after 0 of their lines were written`), r.err);
+    }
+  } finally { rm(dir); }
+});
+
+// ---- files told apart by their whole number ------------------------------------------------------------------------------
+
+/** Every inode moved past 2^53, where NTFS's are: numbers one apart as bigints, and one as JavaScript numbers. */
+const FAR = `
+const met = new Map(), far = (n) => { if (!met.has(n)) met.set(n, BigInt(met.size)); return (1n << 62n) + met.get(n); };
+for (const name of ['statSync', 'lstatSync', 'fstatSync']) {
+  const real = fs[name];
+  fs[name] = function (p, o) {
+    const s = real.apply(this, arguments), n = far(real.call(this, p, { bigint: true }).ino);
+    s.ino = o && o.bigint ? n : Number(n);
+    return s;
+  };
+}`;
+
+test('files whose numbers are equal as JavaScript numbers are told apart: shapes, search and index read each, and records sees a file replaced while it was read (a stubbed stat: NTFS gives such numbers)', () => {
+  const dir = tmp();
+  try {
+    const p = join(dir, 'p');
+    mkdirSync(p);
+    for (let i = 0; i < 5; i++) writeFileSync(join(p, `s${i}aaaaaa.jsonl`), LINE(`zqvword ${i}`));
+    const shapes = asWindows(['shapes', p], { dir, patch: FAR });
+    assert.match(shapes.err, /^ltms shapes: 5 files read \(0 failed\), 5 records; /m);
+    for (const c of [['search', 'zqvword'], ['index']]) assert.equal(JSON.parse(asWindows([...c, p], { dir, patch: FAR }).out.split('\n')[0]).files.read, 5, c[0]);
+    // records: another file put at the name between its two reads (the one read is renamed away first, as Windows allows)
+    const f = join(p, 's0aaaaaa.jsonl'), other = join(p, 's1aaaaaa.jsonl');
+    const swap = `${FAR}\nconst readSync = fs.readSync; let starts = 0;\nfs.readSync = (fd, b, off, len, pos) => { if (pos === 0 && ++starts === 2) { fs.renameSync(${JSON.stringify(f)}, ${JSON.stringify(`${f}.away`)}); fs.renameSync(${JSON.stringify(other)}, ${JSON.stringify(f)}); } return readSync(fd, b, off, len, pos); };`;
+    const r = asWindows(['records', f], { dir, patch: swap });
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.err, /warning: .* now names another file than the one read/);
+  } finally { rm(dir); }
+});
+
+// ---- the pin library, with options.platform --------------------------------------------------------------------------------
+
+function tree(name = 'pins') {
+  const dir = tmp(), root = join(dir, 'projects'), src = join(root, 'proj', 'aaaaaaaa-1111-4111-8111-111111111111.jsonl');
+  mkdirSync(dirname(src), { recursive: true });
+  writeFileSync(src, LINE('one'));
+  const to = join(dir, name);
+  return { dir, root, src, to, copy: join(to, 'proj', basename(src)), opts: (o = {}) => ({ to, root, configDir: join(dir, 'config'), ...o }) };
+}
+
+test('pin under win32\'s rules: the copy of a read-only file is not read-only, so that the next pin can rename over it; under linux\'s it has its source\'s mode', async () => {
+  for (const platform of WIN ? ['win32'] : ['win32', 'linux']) {
+    const t = tree();
+    try {
+      chmodSync(t.src, 0o400);
+      assert.deepEqual((await pinPaths([t.root], t.opts({ platform }))).failures, []);
+      assert.equal(Boolean(statSync(t.copy).mode & 0o200), platform === 'win32', platform);
+      chmodSync(t.src, 0o600); appendFileSync(t.src, LINE('two')); chmodSync(t.src, 0o400);
+      const r = await pinPaths([t.root], t.opts({ platform }));
+      assert.deepEqual([r.failures, r.coverage.files.grown], [[], 1], platform);
+    } finally { chmodSync(t.src, 0o600); rm(t.dir); }
+  }
+});
+
+test('pin under win32\'s rules: a copy that is read-only (one made before 0.3.2) is made writable and renamed over at once, with no retry (elsewhere than on Windows a stubbed rename, which refuses what Windows refuses)', () => {
+  const t = tree();
+  try {
+    const stub = join(t.dir, 'stub.mjs');
+    writeFileSync(stub, `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const rename = fs.renameSync;
+      if (${!WIN}) fs.renameSync = (a, b) => { let m = 0o200; try { m = fs.lstatSync(b).mode; } catch {} if (!(m & 0o200)) throw Object.assign(new Error('EPERM'), { code: 'EPERM', syscall: 'rename', errno: -1 }); return rename(a, b); };
+      syncBuiltinESMExports();
+      const { pinPaths } = await import(${JSON.stringify(pathToFileURL(join(dirname(CLI), 'pin.js')).href)});
+      const o = ${JSON.stringify(t.opts({ platform: 'win32' }))}, first = await pinPaths([${JSON.stringify(t.root)}], o);
+      fs.chmodSync(${JSON.stringify(t.copy)}, 0o400);
+      fs.appendFileSync(${JSON.stringify(t.src)}, ${JSON.stringify(LINE('two'))});
+      let retries = 0;
+      const r = await pinPaths([${JSON.stringify(t.root)}], { ...o, onStep: (s) => { if (s === 'rename-retry') retries++; } });
+      console.log(JSON.stringify([first.failures, r.failures, r.coverage.files.grown, retries]));`);
+    const r = spawnSync(process.execPath, [stub], { encoding: 'utf8', timeout: 60000 });
+    assert.deepEqual(JSON.parse(r.stdout || 'null'), [[], [], 1, 0], r.stderr);
+    assert.equal(readFileSync(t.copy, 'utf8'), LINE('one') + LINE('two'));
+  } finally { rm(t.dir); }
+});
+
+test('pin under win32\'s rules, stopped by SIGHUP (its console window closed): it ends by SIGTERM, since Windows cannot send SIGHUP; under linux\'s by SIGHUP', { skip: WIN && 'pin.test.mjs runs it there (the lock: removed on SIGINT, SIGTERM and SIGHUP)' }, () => {
+  for (const [platform, ends] of [['win32', 'SIGTERM'], ['linux', 'SIGHUP']]) {
+    const t = tree();
+    try {
+      writeFileSync(join(dirname(t.src), 'bbbbbbbb-1111-4111-8111-111111111111.jsonl'), LINE('b'));   // the signal is seen between two files
+      const f = join(t.dir, 'child.mjs');
+      writeFileSync(f, `const { pinPaths } = await import(${JSON.stringify(pathToFileURL(join(dirname(CLI), 'pin.js')).href)});
+        let sent = false;
+        await pinPaths([${JSON.stringify(t.root)}], { ...${JSON.stringify(t.opts({ platform }))}, onStep: () => { if (!sent) { sent = true; process.kill(process.pid, 'SIGHUP'); } } });
+        setTimeout(() => {}, 5000);`);
+      assert.equal(spawnSync(process.execPath, [f], { timeout: 20000 }).signal, ends, platform);
+    } finally { rm(t.dir); }
+  }
+});
+
+test('the commands in the pin library\'s notices are those of options.platform: a lock held (rm), a pin directory that cannot be listed (icacls; ls -ld), a log with another name (fsutil; find)', { skip: NO_CLOSING }, async () => {
+  const t = tree("it's pins");
+  const win = `"${t.to}`, posix = `'${t.to.replace("'", `'${BS}''`)}`;   // a quoted path's start
+  try {
+    mkdirSync(t.to, { mode: 0o700 });
+    const lock = join(t.to, '.ltms-pin.lock');
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, host: 'another-host.invalid', started: '2026-03-01T00:00:00.000Z' }));
+    for (const [platform, quotes] of WIN ? [['win32', win]] : [['win32', win], ['linux', posix]]) {
+      const r = await pinPaths([t.root], t.opts({ platform, lockWaitMs: 0 }));
+      assert.equal(r.k, 'busy');
+      assert.ok(r.message.endsWith(`remove the lock: rm ${quotes}${lock.slice(t.to.length)}${quotes[0]}`), r.message);
+    }
+    rmSync(lock);
+    for (const [platform, look] of WIN ? [['win32', `See who may read it: icacls ${win}"`]] : [['win32', `See who may read it: icacls ${win}"`], ['linux', `See its mode and owner: ls -ld ${posix}'`]]) {
+      closeToReading(t.to, 0o300);
+      let r;
+      try { r = await pinPaths([t.root], t.opts({ platform })); } finally { reopen(t.to, 0o700); }
+      assert.deepEqual(r.failures.map((f) => f.op), ['to'], platform);
+      assert.ok(r.notices.some((n) => n.includes('could not be listed') && n.endsWith(look)), `${platform}: ${r.notices.join(' | ')}`);
+    }
+    await pinPaths([t.root], t.opts());
+    const log = join(t.to, 'PINS.log');
+    linkSync(log, join(t.dir, 'other-name.log'));
+    const tail = `${log.slice(t.to.length)}`;
+    for (const [platform, find] of WIN ? [['win32', `fsutil hardlink list ${win}${tail}"`]] : [['win32', `fsutil hardlink list ${win}${tail}"`], ['linux', `find / -samefile ${posix}${tail}' 2>/dev/null`]]) {
+      const k = await checkPin(t.to, { platform, root: t.root });
+      assert.ok(k.notices.some((n) => n.endsWith(`Find its other names: ${find}`)), `${platform}: ${k.notices.join(' | ')}`);
+    }
+  } finally { rm(t.dir); }
+});
+
+test('no test file names a test file that is not there', () => {
+  const missing = [];
+  for (const f of readdirSync(here).filter((n) => n.endsWith('.mjs'))) {
+    for (const m of readFileSync(join(here, f), 'utf8').matchAll(/\btest\/([\w.-]+\.test\.mjs)\b/g)) if (!existsSync(join(here, m[1]))) missing.push(`${f}: ${m[1]}`);
+  }
+  assert.deepEqual(missing, []);
+});

@@ -5,7 +5,8 @@
 //   Linux, macOS  sh, bash, zsh and fish read each word back.
 //   Windows       Git Bash and PowerShell do. cmd.exe knows no single quotes: a command that holds them is not for it.
 //
-// Every function takes the platform whose rules apply (this one by default), so the tests run Windows' on every system.
+// Every function but windowsPath, a word for Windows alone, takes the platform whose rules apply (this one by default), so
+// that test/windows.test.mjs holds Windows' on every system.
 import { readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
