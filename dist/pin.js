@@ -824,6 +824,10 @@ class LockLost extends Error {
         this.path = path;
     }
 }
+/** What a hard link fails with where the file system has none: on Linux EPERM (FAT, exFAT: run), on macOS ENOTSUP (its
+ *  manual), on Windows EISDIR, the name libuv gives to an invalid function (nodejs/node issue 65817, exFAT). EPERM is what
+ *  Windows gives for a link that is not allowed. */
+const NO_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP']), NO_LINKS_ON_WINDOWS = new Set(['EISDIR', 'ENOTSUP']);
 /** Takes <to>/.ltms-pin.lock: its content (pid, host, started) is written and fsynced in a temp file first, and the
  *  temp file is then linked to the lock's name, which fails when the lock exists, so a lock is never seen empty. A
  *  lock whose pid no longer runs on this host is taken over; any other is waited for, up to waitMs, unless a signal
@@ -879,7 +883,7 @@ async function acquire(to, waitMs, stop, platform) {
                     }
                 } // our temp file was removed
                 if (codeOf(e) !== 'EEXIST')
-                    return failed(e);
+                    return { k: 'failed', failure: { path, rel: null, op: 'lock', code: codeOf(e) }, noLinks: (platform === 'win32' ? NO_LINKS_ON_WINDOWS : NO_LINKS).has(codeOf(e)) };
             }
             // the lock is read only as a regular file: a FIFO there would hold the pin, past every signal, waiting for a
             // writer, and a symbolic link would be read through (a failure, op lock, not-a-regular-file)
@@ -1957,6 +1961,9 @@ export async function pinPaths(paths, options) {
             return got;
         if (got.k === 'failed') {
             failures.push(got.failure);
+            // the code alone says nothing of the cause (EISDIR: "is a directory"), and at a directory on such a drive no pin goes through
+            if (got.noLinks)
+                notices.push(`the file system that holds '${to}' refused the hard link that the lock is made by (${got.failure.code}), as one that has no hard links does (FAT, exFAT): pin needs them, for the lock and for the copies it keeps. Pin into a directory on ${platform === 'win32' ? 'a drive that has them (NTFS)' : 'a file system that has them'}.`);
             return done();
         }
         if (got.k === 'stopped') {

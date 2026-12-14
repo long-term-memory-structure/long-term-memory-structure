@@ -5364,3 +5364,23 @@ test('S369: a file rewritten at the same size is read first without a temp; the 
     } finally { t.clean(); }
   }
 });
+
+// ---- 0.3.2 -----------------------------------------------------------------------------------------------------------
+
+test('pin, a file system that has no hard links (a stubbed linkSync: FAT and exFAT give EPERM on Linux, macOS names ENOTSUP, Windows EISDIR): the lock is a failure with that code, and a notice says what is missing and where to pin; a link refused by another code, and a lock that cannot be written, get none', () => {
+  const said = (t, code, where) => `the file system that holds '${t.to}' refused the hard link that the lock is made by (${code}), as one that has no hard links does (FAT, exFAT): pin needs them, for the lock and for the copies it keeps. Pin into a directory on ${where}.`;
+  const [drive, system] = ['a drive that has them (NTFS)', 'a file system that has them'];
+  for (const [platform, call, code, where] of [['linux', 'linkSync', 'EPERM', system], ['darwin', 'linkSync', 'ENOTSUP', system], ['win32', 'linkSync', 'EISDIR', drive], ['win32', 'linkSync', 'ENOTSUP', drive],
+    ['linux', 'linkSync', 'EACCES', null], ['win32', 'linkSync', 'EPERM', null], ['linux', 'openSync', 'EPERM', null], ['win32', 'openSync', 'EPERM', null]]) {
+    const t = tree();
+    try {
+      const r = ranTo(childModule(`process.stdout.write(JSON.stringify(await pinPaths([${JSON.stringify(t.root)}], ${JSON.stringify(t.opts({ platform }))})));`, { patch: `
+        const real = fs.${call};
+        fs.${call} = (a, b, ...rest) => { if (/\\.ltms-pin\\.lock/.test(String(${call === 'linkSync' ? 'b' : 'a'}))) throw Object.assign(new Error('${code}'), { code: '${code}', syscall: '${call === 'linkSync' ? 'link' : 'open'}', errno: -1 }); return real(a, b, ...rest); };` }));
+      const what = `${platform}, ${call} ${code}`;
+      assert.deepEqual([r.k, r.failures], ['pinned', [{ path: lockOf(t), rel: null, op: 'lock', code }]], what);
+      assert.deepEqual(r.notices, where === null ? [] : [said(t, code, where)], what);
+      assert.deepEqual(readdirSync(t.to), [], `${what}: nothing is left there`);
+    } finally { t.clean(); }
+  }
+});

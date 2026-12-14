@@ -1015,8 +1015,13 @@ class LockLost extends Error {
   constructor(readonly what: 'lock' | 'log', readonly path: string) { super(what === 'lock' ? 'the lock is not this pin\'s any more' : 'PINS.log changed under this pin'); }
 }
 
-type Acquired = { k: 'held'; held: Held; takeover: PinLockHolder | null } | PinBusy | { k: 'failed'; failure: PinFailure }
+/** `failed`: `noLinks` when the call that failed is the hard link, by a code that a file system without hard links gives. */
+type Acquired = { k: 'held'; held: Held; takeover: PinLockHolder | null } | PinBusy | { k: 'failed'; failure: PinFailure; noLinks?: boolean }
   | { k: 'stopped' };
+/** What a hard link fails with where the file system has none: on Linux EPERM (FAT, exFAT: run), on macOS ENOTSUP (its
+ *  manual), on Windows EISDIR, the name libuv gives to an invalid function (nodejs/node issue 65817, exFAT). EPERM is what
+ *  Windows gives for a link that is not allowed. */
+const NO_LINKS: ReadonlySet<string> = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP']), NO_LINKS_ON_WINDOWS: ReadonlySet<string> = new Set(['EISDIR', 'ENOTSUP']);
 /** Set by the signal listeners of a run, and read between two steps of it. */
 interface Stop { signal: NodeJS.Signals | null }
 
@@ -1048,7 +1053,7 @@ async function acquire(to: string, waitMs: number, stop: Stop, platform: string)
         return { k: 'held', held: { path, body, released: false }, takeover };
       } catch (e) {
         if (codeOf(e) === 'ENOENT') { try { writeTemp(); continue; } catch (e2) { return failed(e2); } }   // our temp file was removed
-        if (codeOf(e) !== 'EEXIST') return failed(e);
+        if (codeOf(e) !== 'EEXIST') return { k: 'failed', failure: { path, rel: null, op: 'lock', code: codeOf(e) }, noLinks: (platform === 'win32' ? NO_LINKS_ON_WINDOWS : NO_LINKS).has(codeOf(e)) };
       }
       // the lock is read only as a regular file: a FIFO there would hold the pin, past every signal, waiting for a
       // writer, and a symbolic link would be read through (a failure, op lock, not-a-regular-file)
@@ -1829,7 +1834,12 @@ export async function pinPaths(paths: readonly string[], options: PinOptions): P
   try {
     const got = await acquire(to, lockWait, stop, platform);
     if (got.k === 'busy') return got;
-    if (got.k === 'failed') { failures.push(got.failure); return done(); }
+    if (got.k === 'failed') {
+      failures.push(got.failure);
+      // the code alone says nothing of the cause (EISDIR: "is a directory"), and at a directory on such a drive no pin goes through
+      if (got.noLinks) notices.push(`the file system that holds '${to}' refused the hard link that the lock is made by (${got.failure.code}), as one that has no hard links does (FAT, exFAT): pin needs them, for the lock and for the copies it keeps. Pin into a directory on ${platform === 'win32' ? 'a drive that has them (NTFS)' : 'a file system that has them'}.`);
+      return done();
+    }
     if (got.k === 'stopped') {
       notices.push(`stopped by ${stop.signal} while waiting for the lock '${join(to, LOCK)}'; nothing was pinned.`);
       return done();
