@@ -695,6 +695,18 @@ function internalError(e: unknown): string {
   return frame ? `${kind} at ${frame[1]}:${frame[2]}` : kind;
 }
 
+/** What a command says of an error outside any one file, and the status it exits with. A current directory that no longer
+ *  exists, which Node says when a relative path is resolved (process.cwd(), its call uv_cwd), is the user's to mend; any
+ *  other is a bug in ltms, named by its kind and its place, never by its message. `left`: what such a stop leaves. */
+function stoppedBy(cmd: string, e: unknown, left = 'anything printed before it is incomplete'): number {
+  if ((e as NodeJS.ErrnoException | null)?.syscall === 'uv_cwd') {
+    err(`ltms ${cmd}: the current directory no longer exists, so a relative path cannot be read: go to a directory that exists, or give absolute paths.`);
+    return 2;
+  }
+  err(`ltms ${cmd}: stopped with an internal error (${internalError(e)}). This is ${A_BUG}; ${left}.`);
+  return 1;
+}
+
 /** Two paths that name one place (on Windows without case, as the disk reads them). */
 const samePath = (a: string, b: string): boolean => (WIN ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b));
 /** Files that get one address prefix cannot be told apart in one run's output: say so, naming them. */
@@ -1411,7 +1423,7 @@ function walkSummary(wk: Walker, w: { read: number; journal: number; empty: numb
 /** search, with an internal error outside any one file reported by its kind and its place, never its message. */
 function searchMain(args: string[]): number {
   try { return searchRun(args); }
-  catch (e) { err(`ltms search: stopped with an internal error (${internalError(e)}). This is ${A_BUG}; anything printed before it is incomplete.`); return 1; }
+  catch (e) { return stoppedBy('search', e); }
 }
 function searchRun(args: string[]): number {
   const started = Date.now();
@@ -1731,7 +1743,7 @@ function readIndexArgs(args: string[]): IndexSetup | number {
 /** index, with an internal error outside any one file reported by its kind and its place, never its message. */
 function indexMain(args: string[]): number {
   try { return indexRun(args); }
-  catch (e) { err(`ltms index: stopped with an internal error (${internalError(e)}). This is ${A_BUG}; anything printed before it is incomplete.`); return 1; }
+  catch (e) { return stoppedBy('index', e); }
 }
 function indexRun(args: string[]): number {
   const started = Date.now();
@@ -2654,7 +2666,7 @@ const isReadError = (e: unknown): e is NodeJS.ErrnoException => e instanceof Err
 /** shapes, with an internal error outside any one file reported by its kind and its place, never its message. */
 function shapesMain(args: string[]): number {
   try { return shapesRun(args); }
-  catch (e) { err(`ltms shapes: stopped with an internal error (${internalError(e)}). This is ${A_BUG}; anything printed before it is incomplete.`); return 1; }
+  catch (e) { return stoppedBy('shapes', e); }
 }
 function shapesRun(args: string[]): number {
   const started = Date.now();
@@ -3037,7 +3049,7 @@ file (a FIFO, a directory) included.
 /** records, with an internal error reported by its kind and its place, never its message. */
 function recordsMain(args: string[]): number {
   try { return recordsRun(args); }
-  catch (e) { err(`ltms records: stopped with an internal error (${internalError(e)}). This is ${A_BUG}; anything printed before it is incomplete.`); return 1; }
+  catch (e) { return stoppedBy('records', e); }
 }
 function recordsRun(args: string[]): number {
   const given: string[] = [];
@@ -3117,7 +3129,7 @@ function main(argv: string[]): number | Promise<number> {
 /** skeleton and stats, with an internal error outside any one file reported by its kind and its place, never its message. */
 function filesMain(cmd: 'skeleton' | 'stats', args: string[]): number {
   try { return filesRun(cmd, args); }
-  catch (e) { err(`ltms ${cmd}: stopped with an internal error (${internalError(e)}). This is ${A_BUG}; anything printed before it is incomplete.`); return 1; }
+  catch (e) { return stoppedBy(cmd, e); }
 }
 function filesRun(cmd: 'skeleton' | 'stats', args: string[]): number {
   const given: string[] = [];
@@ -3168,7 +3180,6 @@ if (typeof status === 'number') process.exitCode = status;
 else {
   // pin is the only command that runs asynchronously: the lock is removed on a signal only while the event loop turns
   status.then((s) => { process.exitCode = s; }, (e: unknown) => {
-    err(`ltms pin: stopped with an internal error (${internalError(e)}). This is ${A_BUG}; a pin's lock is removed when it stops, and the next pin records what this one left.`);
-    process.exitCode = 1;
+    process.exitCode = stoppedBy('pin', e, "a pin's lock is removed when it stops, and the next pin records what this one left");
   });
 }

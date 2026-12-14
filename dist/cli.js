@@ -793,6 +793,17 @@ function internalError(e) {
     const frame = stack.split('\n').map((l) => /^\s+at .*?([^()\s/\\]+\.js):(\d+):\d+\)?$/.exec(l)).find((m) => m !== null && /^(?:cli|parser|pin|records|search|session|shapes|shell|sieve-cache)\.js$/.test(m[1]));
     return frame ? `${kind} at ${frame[1]}:${frame[2]}` : kind;
 }
+/** What a command says of an error outside any one file, and the status it exits with. A current directory that no longer
+ *  exists, which Node says when a relative path is resolved (process.cwd(), its call uv_cwd), is the user's to mend; any
+ *  other is a bug in ltms, named by its kind and its place, never by its message. `left`: what such a stop leaves. */
+function stoppedBy(cmd, e, left = 'anything printed before it is incomplete') {
+    if (e?.syscall === 'uv_cwd') {
+        err(`ltms ${cmd}: the current directory no longer exists, so a relative path cannot be read: go to a directory that exists, or give absolute paths.`);
+        return 2;
+    }
+    err(`ltms ${cmd}: stopped with an internal error (${internalError(e)}). This is ${A_BUG}; ${left}.`);
+    return 1;
+}
 /** Two paths that name one place (on Windows without case, as the disk reads them). */
 const samePath = (a, b) => (WIN ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b));
 /** Files that get one address prefix cannot be told apart in one run's output: say so, naming them. */
@@ -1602,8 +1613,7 @@ function searchMain(args) {
         return searchRun(args);
     }
     catch (e) {
-        err(`ltms search: stopped with an internal error (${internalError(e)}). This is ${A_BUG}; anything printed before it is incomplete.`);
-        return 1;
+        return stoppedBy('search', e);
     }
 }
 function searchRun(args) {
@@ -2019,8 +2029,7 @@ function indexMain(args) {
         return indexRun(args);
     }
     catch (e) {
-        err(`ltms index: stopped with an internal error (${internalError(e)}). This is ${A_BUG}; anything printed before it is incomplete.`);
-        return 1;
+        return stoppedBy('index', e);
     }
 }
 function indexRun(args) {
@@ -3131,8 +3140,7 @@ function shapesMain(args) {
         return shapesRun(args);
     }
     catch (e) {
-        err(`ltms shapes: stopped with an internal error (${internalError(e)}). This is ${A_BUG}; anything printed before it is incomplete.`);
-        return 1;
+        return stoppedBy('shapes', e);
     }
 }
 function shapesRun(args) {
@@ -3572,8 +3580,7 @@ function recordsMain(args) {
         return recordsRun(args);
     }
     catch (e) {
-        err(`ltms records: stopped with an internal error (${internalError(e)}). This is ${A_BUG}; anything printed before it is incomplete.`);
-        return 1;
+        return stoppedBy('records', e);
     }
 }
 function recordsRun(args) {
@@ -3734,8 +3741,7 @@ function filesMain(cmd, args) {
         return filesRun(cmd, args);
     }
     catch (e) {
-        err(`ltms ${cmd}: stopped with an internal error (${internalError(e)}). This is ${A_BUG}; anything printed before it is incomplete.`);
-        return 1;
+        return stoppedBy(cmd, e);
     }
 }
 function filesRun(cmd, args) {
@@ -3818,7 +3824,6 @@ if (typeof status === 'number')
 else {
     // pin is the only command that runs asynchronously: the lock is removed on a signal only while the event loop turns
     status.then((s) => { process.exitCode = s; }, (e) => {
-        err(`ltms pin: stopped with an internal error (${internalError(e)}). This is ${A_BUG}; a pin's lock is removed when it stops, and the next pin records what this one left.`);
-        process.exitCode = 1;
+        process.exitCode = stoppedBy('pin', e, "a pin's lock is removed when it stops, and the next pin records what this one left");
     });
 }

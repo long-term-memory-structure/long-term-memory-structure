@@ -5428,3 +5428,21 @@ test("ltms pin, the pin directory an example gives is one that works: ~/claude-p
     assert.deepEqual(examples(pin(home)), ['<dir>']);
   } finally { t.clean(); }
 });
+
+test('ltms pin, and ltms index on a relative folder, in a directory that no longer exists: a relative path cannot be read there, which is said, with what to do (exit 2); it was called a bug in ltms. With absolute paths both work, and --check with a relative CLAUDE_CONFIG_DIR, which it does not use', { skip: WIN && 'Windows does not remove a directory that a process is in' }, () => {
+  const t = tree();
+  try {
+    const gone = join(t.tmp, 'gone'), said = (cmd) => `ltms ${cmd}: the current directory no longer exists, so a relative path cannot be read: go to a directory that exists, or give absolute paths.\n`;
+    const there = (args, env = {}) => {
+      mkdirSync(gone);
+      const r = sh(`cd ${shQuoted(gone)} && rmdir ${shQuoted(gone)} && exec "$PIN_TEST_NODE" "$PIN_TEST_CLI" ${args.map(shQuoted).join(' ')}`, { env: { ...process.env, CLAUDE_CONFIG_DIR: t.config, PIN_TEST_NODE: process.execPath, PIN_TEST_CLI: CLI, ...env } });
+      return [r.status, r.stderr];
+    };
+    assert.equal(ltms(t, ['pin', t.root, '--to', t.to]).code, 0);
+    for (const args of [['a', '--to', 'b'], [t.root, '--to', 'b'], ['a', '--to', t.to], ['--check', 'b'], ['--check', t.to, '--root', 'projects']]) assert.deepEqual(there(['pin', ...args]), [2, said('pin')], args.join(' '));
+    assert.deepEqual(there(['pin', t.root, '--to', t.to], { CLAUDE_CONFIG_DIR: 'relative' }), [2, said('pin')], 'a relative configuration directory');
+    assert.deepEqual(there(['index', '.']), [2, said('index')]);
+    for (const [args, env] of [[['pin', t.root, '--to', t.to], {}], [['pin', '--check', t.to], {}], [['pin', '--check', t.to], { CLAUDE_CONFIG_DIR: 'relative' }]]) assert.deepEqual(there(args, env), [0, ''], args.join(' '));
+    assert.equal(there(['index', t.root])[0], 0);
+  } finally { t.clean(); }
+});
