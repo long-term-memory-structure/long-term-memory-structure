@@ -185,6 +185,9 @@ test('every --help on Windows ends with what differs there (a ~, a * or ?, whose
       assert.deepEqual(last.split('\n').filter((l) => l.length > 80), [], what);
       if (!WIN) assert.ok(!spawnSync(process.execPath, [CLI, ...c, '--help'], { encoding: 'utf8' }).stdout.includes('On Windows:'), what);
     }
+    // what ltms writes: no sieve is kept on Windows, so ltms --help names none there
+    const main = asWindows(['--help'], { dir }).out.replace(/\s+/g, ' ');
+    assert.ok(main.includes('writes only to stdout and stderr, except pin, which writes only into its --to directory, and uses no network.'), 'what it writes');
     const pin = asWindows(['pin', '--help'], { dir }).out.replace(/\s+/g, ' ');
     assert.ok(pin.includes('A file has no mode on Windows: who may read the copies is what the access list of <dir> says') && !pin.includes('directories are 0700'), 'the modes');
     assert.ok(pin.includes('Ctrl+C, or closing the console window, stops a pin between two files') && !pin.includes('SIGINT, SIGTERM or SIGHUP stops a pin'), 'the signals');

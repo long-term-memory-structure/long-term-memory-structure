@@ -18,7 +18,7 @@ does not have; until now they had run on Linux only. What ltms prints on Linux a
   server): a report made there by 0.3.0 or 0.3.1 can lack files. `ltms records` compares whole numbers too when it says that its file was replaced while it was read; it could miss that there.
 - `ltms pin`: the pin directory that a message gives as an example is one this pin can go into. In a second configuration directory, with the first one's pins in `~/claude-pins`, the command ltms
   printed was refused, and the refusal's example was the same command. The example is now the first of `~/claude-pins`, `~/claude-pins-2`, `~/claude-pins-3` and so on that is not there yet, is
-  empty, or holds this root's pins already.
+  empty, or holds this root's pins already: for that, pin reads the names in such a directory, and the first line of its `PINS.log`.
 - `ltms pin` into a directory on a file system that has no hard links (FAT, exFAT): stderr says that pin needs them, and where to pin. The failure at the lock named only its code, `EPERM` (on
   Windows `EISDIR`, "is a directory").
 - `ltms pin --help`: a lock whose pid another process has now counts as running, as the README says; the help said that such a lock is taken over, which it never was.
@@ -27,7 +27,8 @@ does not have; until now they had run on Linux only. What ltms prints on Linux a
   say that, with the error's code; and so do `search` and `index` with no path, which called such a directory gone.
 - `ltms skeleton` and `ltms stats`: an internal error outside any one file is reported as the other commands report theirs, by its kind and its place, with where to report it. Node printed it, with
   its message and its stack (a Known limit of 0.3.1). And an error raised in `sieve-cache.js` is named there, not at the line of `cli.js` that called it.
-- `ltms --help`: what `search --cache` keeps under `~/.cache/ltms` is named where the help says what ltms writes; it named `pin` alone.
+- `ltms --help`: what `search --cache` keeps under `~/.cache/ltms` is named where the help says what ltms writes; it named `pin` alone. And what `ltms pin` reads for its example is named where the
+  help says what ltms reads.
 - The skill says where the copies made by `ltms pin` stand, and that `index`, `search` and `skeleton` read them there. It named only the folder whose files Claude Code deletes.
 - The skill says how to ask the companion that finds by meaning, `ltms-semantic`, where it is installed, for when the words are not known, and what to look for with `ltms search` all the same.
 - The skill on Windows: its command that reads one address holds no double quotes, which Windows PowerShell 5.1 takes out of it, so it runs there too; and the skill says what differs there: the Bash tool
