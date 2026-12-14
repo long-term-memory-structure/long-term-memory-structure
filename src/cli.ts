@@ -1991,21 +1991,23 @@ default); the README has the settings.json lines.
 
 ${WIN ? `A lock held by a running pin is waited for up to 30 s; then pin exits 1 with
 the holder's pid and start time, and the rm command. A lock whose pid no longer
-runs on this host is taken over. Before each write, pin checks that the lock is
-still its own and PINS.log the file it read: when not, it stops before that
-write (lock-lost, log-changed), and leaves the other's lock. Ctrl+C, or closing
-the console window, stops a pin between two files: it removes the lock, and
-every file it pinned is whole and in PINS.log. A pin that another program ends
-(taskkill, a SIGTERM) stops at once and leaves its lock, and the next pin takes
-over.` : `A lock held by a running pin is waited for up to 30 s; then pin exits 1 with
-the holder's pid and start time, and the rm command. A lock left before this
-host's last boot, or whose pid no longer runs on this host (or runs another
-process), is taken over; one held in another PID namespace on this host (a
-container) counts as running. Before each write, pin checks that the lock is
-still its own and PINS.log the file it read: when not, it stops before that
-write (lock-lost, log-changed), and leaves the other's lock. SIGINT, SIGTERM
-or SIGHUP stops a pin between two files: it removes the lock, and every file
-it pinned is whole and in PINS.log.`}
+runs on this host is taken over; a pid that runs counts as the holder, whatever
+process has it now. Before each write, pin checks that the lock is still its own
+and PINS.log the file it read: when not, it stops before that write (lock-lost,
+log-changed), and leaves the other's lock. Ctrl+C, or closing the console
+window, stops a pin between two files: it removes the lock, and every file it
+pinned is whole and in PINS.log. Windows ends a program a few seconds after its
+window closes: a copy that takes longer is cut, its lock stays, and the next pin
+takes over. So it is when another program ends the pin (taskkill, a SIGTERM): it
+stops at once.` : `A lock held by a running pin is waited for up to 30 s; then pin exits 1 with
+the holder's pid and start time, and the rm command. A lock whose pid no longer
+runs on this host is taken over, and on Linux one left before the host's last
+boot; a pid that runs counts as the holder, whatever process has it now. A lock
+held in another PID namespace on this host (a container) counts as running.
+Before each write, pin checks that the lock is still its own and PINS.log the
+file it read: when not, it stops before that write (lock-lost, log-changed),
+and leaves the other's lock. SIGINT, SIGTERM or SIGHUP stops a pin between two
+files: it removes the lock, and every file it pinned is whole and in PINS.log.`}
 
 --check <dir> reads every version PINS.log records back from the copy that
 holds it, checks that each line holds the sha256 of the line before it, and

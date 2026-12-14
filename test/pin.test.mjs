@@ -5446,3 +5446,23 @@ test('ltms pin, and ltms index on a relative folder, in a directory that no long
     assert.equal(there(['index', t.root])[0], 0);
   } finally { t.clean(); }
 });
+
+test("ltms pin --help and the README on the lock: one whose pid no longer runs is taken over, and a pid that runs counts as the holder, whatever process has it now (the help said that a lock whose pid runs another process is taken over; it never was)", async () => {
+  const t = tree();
+  try {
+    const help = ltms(t, ['pin', '--help']).out.replace(/\s+/g, ' ');
+    assert.match(help, WIN ? /A lock whose pid no longer runs on this host is taken over; a pid that runs counts as the holder, whatever process has it now\./
+      : /A lock whose pid no longer runs on this host is taken over, and on Linux one left before the host's last boot; a pid that runs counts as the holder, whatever process has it now\./);
+    assert.doesNotMatch(help, /runs another process/);
+    if (WIN) assert.match(help, /Windows ends a program a few seconds after its window closes: a copy that takes longer is cut, its lock stays, and the next pin takes over\./);
+    // what it says, run: a lock that names a process that is no pin is waited for, and one that names a pid that has ended is not
+    const lock = { host: hostname(), started: '2026-01-01T00:00:00.000Z' }, idle = spawn(...IDLE, { stdio: 'ignore' });
+    try {
+      plantLock(t, { ...lock, pid: idle.pid });
+      const r = await pinPaths([t.root], t.opts({ lockWaitMs: 200 }));
+      assert.deepEqual([r.k, r.holder?.pid], ['busy', idle.pid]);
+    } finally { idle.kill('SIGKILL'); }
+    plantLock(t, { ...lock, pid: deadPid() });
+    assert.deepEqual([(await pinPaths([t.root], t.opts({ lockWaitMs: 200 }))).k], ['pinned']);
+  } finally { t.clean(); }
+});
