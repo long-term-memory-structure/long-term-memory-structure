@@ -31,13 +31,24 @@ const rm = (d) => rmSync(d, { recursive: true, force: true });
 /** One whole line of a transcript: an invented prompt. */
 const LINE = (text) => JSON.stringify({ type: 'user', uuid: `u-${text}`, parentUuid: null, sessionId: 's', timestamp: '2026-03-01T00:00:00.000Z', message: { role: 'user', content: text } }) + '\n';
 
-/** ltms run as on Windows: on another system by a preload that says so (its paths stay this system's). `patch`: more code
- *  for the preload, with fs in scope. */
-function asWindows(args, { patch = '', dir, ...opts } = {}) {
+/** The preload by which a node says that it runs on Windows, written into `dir`: its address. `patch`: more code for it,
+ *  with fs in scope. */
+function preload(dir, patch = '') {
   const f = join(dir, 'as-windows.mjs');
   writeFileSync(f, ["import fs from 'node:fs';", "import { syncBuiltinESMExports } from 'node:module';",
     "Object.defineProperty(process, 'platform', { value: 'win32', configurable: true, enumerable: true });", patch, 'syncBuiltinESMExports();', ''].join('\n'));
-  const r = spawnSync(process.execPath, ['--import', pathToFileURL(f).href, CLI, ...args], { encoding: 'utf8', timeout: 60000, maxBuffer: 1 << 26, ...opts });
+  return pathToFileURL(f).href;
+}
+/** ltms run as on Windows: on another system by that preload (its paths stay this system's). */
+function asWindows(args, { patch = '', dir, ...opts } = {}) {
+  const r = spawnSync(process.execPath, ['--import', preload(dir, patch), CLI, ...args], { encoding: 'utf8', timeout: 60000, maxBuffer: 1 << 26, ...opts });
+  return { code: r.status, out: r.stdout, err: r.stderr };
+}
+/** A line typed in a PowerShell where ltms is a script, as npm installs it there (its ltms.ps1 hands node $args as they
+ *  came): this build, run as on Windows. */
+function typedInPowerShell(line, { shell, dir, env = process.env, ...opts }) {
+  const r = powershell(`function ltms { & $env:LTMS_TEST_NODE --import $env:LTMS_TEST_PRELOAD $env:LTMS_TEST_CLI $args }\n${line}\nexit $LASTEXITCODE`,
+    { shell, env: { ...env, LTMS_TEST_NODE: process.execPath, LTMS_TEST_PRELOAD: preload(dir), LTMS_TEST_CLI: CLI }, ...opts });
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
 
@@ -156,6 +167,30 @@ test('on Windows every command reads a * in the last part of a path itself, and 
     }
     // two files for records, which takes one: the message counts the files, not the pattern
     assert.match(asWindows(['records', all], { dir }).err, /give one transcript \(2 were given\)/);
+  } finally { rm(dir); }
+});
+
+test('on Windows --kind takes a list as PowerShell hands it on (input,reply typed there reaches ltms as one word, "input reply"), and a printed command gives the option once for each kind, which every shell reads; elsewhere a kind is told from the next by a comma alone', (t) => {
+  const dir = tmp();
+  try {
+    const demo = join(here, 'fixtures', 'demo.jsonl'), first = (r) => JSON.parse(r.out.split('\n')[0]), next = `ltms search --kind input --kind reply --skip 1 --max 1 'the' ${shellWord(demo, 'win32')}`;
+    for (const list of [['--kind', 'input reply'], ['--kind=input reply'], ['--kind', 'reply, input'], ['--kind', 'input,reply'], ['--kind', 'input', '--kind', 'reply']]) {
+      const r = asWindows(['search', ...list, '--max', '1', 'the', demo], { dir });
+      assert.equal(r.code, 0, `${list}: ${r.err}`);
+      assert.deepEqual([first(r).kinds, first(r).next], [['input', 'reply'], next], list.join(' '));
+    }
+    assert.equal(asWindows(['search', '--kind', 'input user', 'the', demo], { dir }).err.split('. ')[0], "ltms search: unknown kind 'user' in --kind 'input user'");
+    if (!WIN) {
+      const here = (...args) => spawnSync(process.execPath, [CLI, 'search', ...args, 'the', demo], { encoding: 'utf8' });
+      assert.match(here('--kind', 'input reply').stderr, /^ltms search: unknown kind 'input reply'\./);
+      assert.equal(JSON.parse(here('--kind', 'reply,input', '--max', '1').stdout.split('\n')[0]).next, `ltms search --kind input,reply --skip 1 --max 1 'the' ${shellWord(demo)}`);
+    }
+    if (!POWERSHELLS.length) t.diagnostic('no PowerShell here: the lines are not typed in one');
+    for (const shell of POWERSHELLS) for (const line of [next, `ltms search --kind input,reply the '${demo}'`, `ltms search --kind=input,reply the '${demo}'`]) {
+      const r = typedInPowerShell(line, { shell, dir });
+      assert.equal(r.code, 0, `${shell}, ${line}: ${r.err}`);
+      assert.deepEqual(first(r).kinds, ['input', 'reply'], `${shell}, ${line}`);
+    }
   } finally { rm(dir); }
 });
 

@@ -1064,8 +1064,9 @@ const shellWord = (s) => wordOf(s);
 const dashFor = (words) => dashAmong(words);
 /** The search command for these settings, with `extra` options, the query quoted, and the paths given (or `paths`). */
 function searchCommand(s, extra, paths = s.paths) {
-    const all = s.kinds.size === SEARCH_KINDS.length;
-    const kinds = s.kindsGiven ? ` --kind ${all ? 'all' : SEARCH_KINDS.filter((k) => s.kinds.has(k)).join(',')}` : '';
+    const given = SEARCH_KINDS.filter((k) => s.kinds.has(k));
+    // on Windows --kind once for each kind: PowerShell reads a comma as a list, and hands it to ltms as one word with blanks
+    const kinds = !s.kindsGiven ? '' : given.length === SEARCH_KINDS.length ? ' --kind all' : WIN ? given.map((k) => ` --kind ${k}`).join('') : ` --kind ${given.join(',')}`;
     const dash = dashFor([s.query, ...paths]);
     return `ltms search${s.substring ? ' --substring' : ''}${kinds}${s.oldest ? ' --oldest' : ''}${extra}${dash} ${quoted(s.query)} ${paths.map(shellWord).join(' ')}`.trimEnd();
 }
@@ -1200,7 +1201,7 @@ function readSearchArgs(args) {
                 skip = n;
                 continue;
             }
-            const names = v.split(',').map((x) => x.trim()).filter((x) => x !== '');
+            const names = v.split(WIN ? /[,\s]+/ : ',').map((x) => x.trim()).filter((x) => x !== ''); // on Windows blanks too: what PowerShell makes of input,reply
             if (!names.length)
                 return usage(`--kind '${v}' names no kind. The kinds are ${KINDS_TEXT}.`);
             for (const k of names) {

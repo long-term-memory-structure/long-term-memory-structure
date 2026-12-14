@@ -824,6 +824,9 @@ const rm = (...dirs) => { for (const d of dirs) if (d) rmSync(d, { recursive: tr
 /** A folder of $CLAUDE_CONFIG_DIR/projects as a command names it: the projects directory quoted when it must be, the name
  *  after it bare; on Windows one quoted word, since PowerShell ends a word at its closing quote. */
 const inProjects = (config, name) => (WIN ? quotedWord(join(config, 'projects', name)) : `${sh(join(config, 'projects'))}/${name}`);
+/** --kind as a command holds it for several kinds: one list; on Windows the option once for each kind (PowerShell reads a
+ *  comma as a list of its own). */
+const kindsOf = (...kinds) => (WIN ? kinds.map((k) => `--kind ${k}`).join(' ') : `--kind ${kinds.join(',')}`);
 const SEG = S.checkSearchSupport().segmenter;
 const DEFAULT_KINDS = ['input', 'summary', 'reply', 'thinking', 'call', 'result', 'system'];
 const uuidN = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -962,7 +965,7 @@ test('command: --max caps the turns printed (a file whose turns are all cut gets
     assert.deepEqual(runCommandLine(n.lines[0].next).lines.slice(1), all);
     // next keeps the options that change what is found or its order, and drops --count
     const k = ltms(['search', '--count', '--oldest', '--substring', '--kind', 'reply,input', W, dir]).lines[0];
-    assert.equal(k.next, `ltms search --substring --kind input,reply --oldest --skip 0 --max 20 '${W}' ${sh(dir)}`);
+    assert.equal(k.next, `ltms search --substring ${kindsOf('input', 'reply')} --oldest --skip 0 --max 20 '${W}' ${sh(dir)}`);
     assert.deepEqual(runCommandLine(k.next).lines.slice(1), linesFor(exp, ['b', 'c', 'a', 'd']));
     // a query that starts with '-' is given after --, and next does the same
     const d = ltms(['search', '--max', '1', '--', `-${W}`, dir]).lines[0];
@@ -983,7 +986,7 @@ test('command: ONE closing line, last on stderr, with the totals; "as reported a
       [[W, join(dir, 'a.jsonl')], 0, 'ltms search: 1 matching turn in 1 of 1 file (1 read, 0 failed); 1 shown.'],
       [[W, dir, join(dir, 'missing.jsonl')], 1, 'ltms search: 5 matching turns in 4 of 6 files (5 read, 1 failed, as reported above); 5 shown.'],
       [['zqcnone', dir], 0, `ltms search: 0 matching turns in 5 files (5 read, 0 failed); 0 shown. To find more, try --kind all (meta and attachment were not searched) or --substring (each term inside longer words too): ltms search --substring 'zqcnone' ${sh(dir)}`],
-      [['--kind', 'input,reply', 'zqcnone', dir], 0, `ltms search: 0 matching turns in 5 files (5 read, 0 failed); 0 shown. To find more, try --kind all (summary, thinking, call, result, system, meta and attachment were not searched) or --substring (each term inside longer words too): ltms search --substring --kind input,reply 'zqcnone' ${sh(dir)}`],
+      [['--kind', 'input,reply', 'zqcnone', dir], 0, `ltms search: 0 matching turns in 5 files (5 read, 0 failed); 0 shown. To find more, try --kind all (summary, thinking, call, result, system, meta and attachment were not searched) or --substring (each term inside longer words too): ltms search --substring ${kindsOf('input', 'reply')} 'zqcnone' ${sh(dir)}`],
       [['zqcnone zqcword', '--kind', 'all', dir], 0, `ltms search: 0 matching turns in 5 files (5 read, 0 failed); 0 shown. To find more, try fewer words or --substring (each term inside longer words too): ltms search --substring --kind all 'zqcnone zqcword' ${sh(dir)}`],
       [['--substring', 'zqcnone', dir], 0, `ltms search: 0 matching turns in 5 files (5 read, 0 failed); 0 shown. To find more, try --kind all (meta and attachment were not searched): ltms search --substring --kind all 'zqcnone' ${sh(dir)}`],
       [['--substring', '--kind=all', 'zqcnone zqcword', dir], 0, 'ltms search: 0 matching turns in 5 files (5 read, 0 failed); 0 shown. To find more, try fewer words.'],
