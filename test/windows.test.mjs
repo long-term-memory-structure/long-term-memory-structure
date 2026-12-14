@@ -471,7 +471,7 @@ const TELLS_CASE = (() => {
   const d = tmp();
   try { writeFileSync(join(d, 'Case'), 'x'); return !existsSync(join(d, 'cASE')) && 'the disk here tells case apart: the two spellings are two names'; } finally { rm(d); }
 })();
-test('where the disk ignores case, as on Windows and by default on macOS: one file given in two spellings is read once by search and index, as the disk names it, and skeleton and stats read it twice and do not warn', { skip: TELLS_CASE }, () => {
+test('where the disk ignores case, as on Windows and by default on macOS: one file given in two spellings is read once by search and index, which know it by the name the disk has, and skeleton and stats read it twice and do not warn', { skip: TELLS_CASE }, () => {
   const dir = tmp();
   try {
     const one = join(dir, 'Session-One.jsonl'), other = join(dir, 'SESSION-ONE.JSONL');

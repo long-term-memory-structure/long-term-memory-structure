@@ -5455,6 +5455,8 @@ test("ltms pin --help and the README on the lock: one whose pid no longer runs i
     assert.match(help, WIN ? /A lock whose pid no longer runs on this host is taken over; a pid that runs counts as the holder, whatever process has it now\./
       : /A lock whose pid no longer runs on this host is taken over, and on Linux one left before the host's last boot; a pid that runs counts as the holder, whatever process has it now\./);
     assert.doesNotMatch(help, /runs another process/);
+    const readme = readFileSync(join(here, '..', 'README.md'), 'utf8').replace(/\s+/g, ' ');
+    assert.ok(readme.includes("a lock whose pid no longer runs on this host is taken over, and on Linux so is one left before the host's last boot; a pid that runs counts as the holder, whatever process has it now,"), 'the README');
     if (WIN) assert.match(help, /Windows ends a program a few seconds after its window closes: a copy that takes longer is cut, its lock stays, and the next pin takes over\./);
     // what it says, run: a lock that names a process that is no pin is waited for, and one that names a pid that has ended is not
     const lock = { host: hostname(), started: '2026-01-01T00:00:00.000Z' }, idle = spawn(...IDLE, { stdio: 'ignore' });
