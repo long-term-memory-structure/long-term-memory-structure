@@ -1,6 +1,6 @@
 # Changes
 
-## Not released yet
+## 0.3.2 (2026-12-14)
 
 Windows and macOS. The tests run at GitHub on Linux, macOS and Windows (Node 20 and 24) at every push to `main` and every pull request, each system skipping the tests of what it
 does not have; until now they had run on Linux only. What ltms prints on Linux and macOS is what it printed, but for what the entries say that do not begin with Windows.
@@ -56,6 +56,16 @@ does not have; until now they had run on Linux only. What ltms prints on Linux a
 - Windows, `--help`: every help ends with what differs there, and `ltms pin --help` says who can read the copies, and what stops a pin.
 - Library: with the platform `win32`, the messages and notices of `pinPaths` and `checkPin` give the commands above, no copy is made read-only, and a SIGHUP ends the process as a SIGTERM
   (docs/library.md, `PinOptions`).
+- Tests: 807 → 863, none failing. At GitHub, with Node 20 and with Node 24 alike: Linux 850 pass and 13 are skipped, macOS 829 and 34, Windows 779 and 84 (of which 23 test
+  the sieves, which ltms does not keep there, and 15 make a FIFO).
+
+### Known limits
+
+- `ltms pin`, as before: a version of a file written at the same size and within the same tick of the file system's clock as the version a pin has just read bears its time too, and the next pins do not see it; `--rehash` does. A
+  transcript that grows never meets this. Found by a test that failed once in many runs (28 of 14,000 files replaced the moment a pin had read them, on Linux); the README's limits of pin say so now.
+- Windows: `fsutil hardlink list`, the command a message gives for the other names of a `PINS.log`, was run as an administrator only, which the user of GitHub's machines is; an ordinary account may be refused.
+- Windows: the commands ltms prints are not for cmd.exe, which reads no single quotes, and the rules by which the skill pre-approves its four reading commands are for Claude Code's Bash tool, not for its PowerShell tool.
+- What 0.3.1 lists as known limits stands, but for the internal error of `skeleton` and `stats` outside any one file.
 
 ## 0.3.1 (2026-11-16)
 

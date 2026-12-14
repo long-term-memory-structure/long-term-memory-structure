@@ -5010,12 +5010,14 @@ test('S369 (the re-check\'s B2, C2): a source deleted, replaced by a rename, rew
 test('S369 (the re-check\'s A1): a file replaced at every pin while the pin reads it (renamed over at the step read) is pinned at each run, one whole version a run, as the run read it (a first version failed every such run, source-changed, and kept no version)', { skip: NO_RENAME_OVER_OPEN }, async () => {
   const t = tree();
   try {
-    const rel = `${Q}/${SB}.jsonl`, v = (i) => `{"type":"user","text":"version ${i}"}\n`;
+    // each version bears a time of its own, set by hand: they are of one size, and two written within one tick of the
+    // clock would bear one time, which the next pin takes for no change (the test below)
+    const rel = `${Q}/${SB}.jsonl`, v = (i) => `{"type":"user","text":"version ${i}"}\n`, write = (file, i) => { writeFileSync(file, v(i)); utimesSync(file, 1_700_000_000 + i, 1_700_000_000 + i); };
     await pinPaths([t.src(Q)], t.opts());
-    writeFileSync(t.src(rel), v(0));
+    write(t.src(rel), 0);
     for (let i = 0; i < 3; i++) {
       const r = await pinPaths([t.src(Q)], t.opts({ onStep(step, at) {
-        if (step === 'read' && at === rel) { writeFileSync(join(t.tmp, 'next.jsonl'), v(i + 1)); renameSync(join(t.tmp, 'next.jsonl'), t.src(rel)); }
+        if (step === 'read' && at === rel) { write(join(t.tmp, 'next.jsonl'), i + 1); renameSync(join(t.tmp, 'next.jsonl'), t.src(rel)); }
       } }));
       assert.deepEqual(r.failures, [], `run ${i}`);
       assert.deepEqual(r.lines.map((l) => [l.rel, l.how, l.bytes, l.sha256]), [[rel, 'rewritten', len(v(i)), sha(v(i))]], `run ${i}`);
@@ -5024,6 +5026,27 @@ test('S369 (the re-check\'s A1): a file replaced at every pin while the pin read
     for (let i = 0; i < 2; i++) assert.equal(readFileSync(t.pin(`${Q}/${SB}.superseded-${sha12(v(i))}.jsonl`), 'utf8'), v(i), `version ${i} kept`);
     checkClean(await checkPin(t.to));
   } finally { t.clean(); }
+});
+
+test('pin, a version of the size and the time of the one a pin has just read (two writes within one tick of the file system\'s clock; here the time is set): the next pins do not see it, and --check does not say so; one with --rehash pins it, and so does any pin once the time or the size is another (README, Limits of pin)', async () => {
+  for (const then of ['rehash', 'another time', 'another size']) {
+    const t = tree();
+    try {
+      const rel = `${Q}/${SB}.jsonl`, src = t.src(rel), at = 1_700_000_000, write = (text, time = at) => { writeFileSync(src, text); utimesSync(src, time, time); };
+      const [one, two] = ['one', 'two'].map((w) => `{"type":"user","text":"${w}"}\n`);
+      write(one);
+      await pinPaths([t.src(Q)], t.opts());
+      write(two);
+      for (let i = 0; i < 2; i++) assert.deepEqual((await pinPaths([t.src(Q)], t.opts())).lines, [], then);
+      checkClean(await checkPin(t.to));
+      assert.equal(readFileSync(t.pin(rel), 'utf8'), one, then);
+      const last = then === 'another size' ? two + L4 : two;
+      if (then !== 'rehash') write(last, then === 'another time' ? at + 1 : at);
+      const r = await pinPaths([t.src(Q)], t.opts({ rehash: then === 'rehash' }));
+      assert.deepEqual(r.lines.map((l) => [l.rel, l.how, l.sha256]), [[rel, 'rewritten', sha(last)]], then);
+      assert.equal(readFileSync(t.pin(`${Q}/${SB}.superseded-${sha12(one)}.jsonl`), 'utf8'), one, `${then}: the first one is kept`);
+    } finally { t.clean(); }
+  }
 });
 
 test('S369: a source that grows after the pin read it (at the step read) is pinned as the pin read it: the bytes it gained are the next pin\'s', async () => {

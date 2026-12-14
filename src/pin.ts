@@ -1308,7 +1308,9 @@ function pinOne(rel: string, src: string, e: Env): Outcome {
   e.onStep?.('stat', rel);
   const size = Number(st.size), mtime = isoNs(st.mtimeNs);
   if (size > PIN_MAX_BYTES) return fail('read', src, 'ERR_FS_FILE_TOO_LARGE');
-  // the fast path: the size and the mtime (to the ns) its last line records, and the copy in place
+  // the fast path: the size and the mtime (to the ns) its last line records, and the copy in place. A version of that size
+  // written within the tick of the clock in which the last one was bears its mtime too, and is not seen here (README,
+  // Limits: 28 of 14,000 files replaced the moment a pin had read them, on Linux); --rehash sees it
   if (!e.rehash && last !== undefined && present && size === last.bytes && mtime === last.mtime) return unchanged(false);
   // a copy is never written through a symbolic link inside the pin: it would land outside the pin, where the pin's own
   // scan does not see it (the scan does not follow links), and be written again on every run
