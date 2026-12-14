@@ -1,12 +1,26 @@
-# GitHub Pages: the site at structure.ltms.sh is this repository's README
-title: Long-Term Memory Structure (ltms)
-description: ltms reads Claude Code's transcripts across their compactions and gives an agent a small index of its own history, with an address back to every line. Local files only, no network connections, MIT licence.
+# GitHub Pages: what this site is called, its address, and the picture a link to it shows when it is shared.
+# What each line is for: _layouts/default.html in long-term-memory-structure/theory, from where the page takes its look.
+title: "ltms: long-term memory for Claude Code, on your own disk"
+site_name: "ltms, the command-line tool"
+description: "ltms reads Claude Code's transcripts across their compactions and gives an agent a small index of its own history, with an address back to every line."
+work_type: SoftwareSourceCode
+person_is: author
+plugins: [jekyll-sitemap]
 remote_theme: long-term-memory-structure/theory
 url: https://structure.ltms.sh
 baseurl: ""
 defaults:
   - scope:
+      path: "compaction.html"
+    values:
+      sitemap: false
+  - scope:
       path: ""
     values:
-      image: /docs/card-en.png
+      image:
+        path: /docs/card-en.png
+        width: 1280
+        height: 640
+        alt: >-
+          The Long-Term Memory Structure logo, and under it the sentence: A command-line tool, ltms, that reads Claude Code's transcripts across their compactions and gives an agent a small index of its own history, with an address back to every line.
 exclude: [src, test, dist, vocab, skills, package.json, package-lock.json, tsconfig.json]
