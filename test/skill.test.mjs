@@ -11,8 +11,8 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, dirname, isAbsolute, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { forPowerShell, homeEnv, NO_POWERSHELL, NO_SH, POWERSHELLS, powershell, quotedWord, sh, WIN } from './platform.mjs';
 // ltms runs below with the cache off (LTMS_CACHE unset), and any sieve in a directory of this file's own, removed at exit
 { const { mkdtempSync: m, rmSync: r } = await import('node:fs'); const { tmpdir: d } = await import('node:os'); const c = m((await import('node:path')).join(d(), 'ltms-test-cache-')); process.env.XDG_CACHE_HOME = c; delete process.env.LTMS_CACHE; process.on('exit', () => r(c, { recursive: true, force: true })); }
@@ -220,6 +220,57 @@ test('SKILL.md\'s reader: for each kind of record, the type, the length of its t
     const two = spawnSync('sh', ['-c', `${reader} '${path}' ${long + 1} 20 10`], { encoding: 'utf8' }).stdout;
     assert.equal(two, `[${records[long].type}, ${t.length} characters, from 20]\n${t.slice(20, 30)}\n`);
   } finally { rm(dir); }
+});
+
+test('SKILL.md\'s reader holds no double quote, which Windows PowerShell 5.1 takes out of an argument: run there as it stands, it prints what sh prints', (t) => {
+  const line = shBlocks(text())[3][0], program = /^node -e '([^']+)' <path> 186 0 4000$/.exec(line)?.[1];
+  assert.ok(program && !program.includes('"'), line);
+  if (!POWERSHELLS.length) { t.diagnostic('no PowerShell here'); return; }
+  const { dir, path } = project();
+  try {
+    const want = spawnSync(process.execPath, ['-e', program, path, '10', '0', '4000'], { encoding: 'utf8' }).stdout;
+    assert.match(want, /^\[user, \d+ characters, from 0\]\n/);
+    // PowerShell 7 can be told to pass arguments as 5.1 does, and 5.1 knows no other way
+    for (const shell of POWERSHELLS) for (const mode of ['Legacy', 'Standard']) {
+      const r = powershell(`$PSNativeCommandArgumentPassing = '${mode}'\n[Console]::OutputEncoding = [Text.Encoding]::UTF8\n${line.replace('<path> 186', `${forPowerShell(path)} 10`)}`, { shell });
+      assert.deepEqual([r.status, r.stdout.replaceAll('\r\n', '\n')], [0, want], `${shell}, ${mode}: ${r.stderr}`);
+    }
+  } finally { rm(dir); }
+});
+
+// The companion, ltms-semantic, is a package of its own, which the package's tests do not have. What the skill says of it is
+// held here as far as ltms can show it: what ltms search does that the skill sends the agent back to it for, and the
+// library's addresses, which the companion prints. LTMS_SEMANTIC=<its bin/ltms-semantic.mjs> holds its own usage too.
+test('SKILL.md on the companion that finds by meaning: at the end of the section on search, and not pre-approved; ltms search, as it says, finds an error message, a command, and a turn written since the last run; the two programs make an address by one library', async () => {
+  const body = text(), section = sectionOf(body, '3. Search'), paragraph = section.trimEnd().split('\n\n').pop().replace(/\s+/g, ' ');
+  assert.ok(paragraph.startsWith('When you do not know the words, and `ltms-semantic` is installed (`command -v ltms-semantic`): `ltms-semantic search \'<the question, in plain words>\' ~/.claude/projects/<project> --max 5` ranks the turns by meaning'), paragraph);
+  for (const said of ['It always brings its nearest turns, near or not, so read the line before you rely on it.', 'It has read only prompts and replies, and only up to the last `ltms-semantic index`', "look for an error message, a command or today's work with `ltms search`."]) assert.ok(paragraph.includes(said), said);
+  assert.ok(!frontmatter(body).keys['allowed-tools'].includes('semantic'), 'the companion is pre-approved');
+  const { dir, p, path } = project();
+  try {
+    // an address of the companion's is made of these of the library's: the prefix, the turn's number, the line of its record
+    const { addressPrefix, parseTranscript, repairedLivePath, turnsOf } = await import(pathToFileURL(join(dirname(CLI), 'index.js')).href);
+    const t = parseTranscript(readFileSync(path, 'utf8')), pre = addressPrefix(basename(path));
+    assert.deepEqual(turnsOf(t, repairedLivePath(t).path).map((turn, i) => [`${pre}:T${String(i + 1).padStart(3, '0')}`, `${pre}:L${t.positions[turn.prompt.index].line}`]),
+      ltms(['skeleton', path]).out.split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.k === 'turn').map((l) => [l.ta, l.a]));
+    const found = (query) => { const r = ltms(['search', query, p]); assert.equal(r.code, 0, r.err); return r.out.split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.k === 'hit').flatMap((l) => l.at); };
+    // a word of an error message stands in a tool's result, one of a command in a call: neither is a prompt or a reply
+    const demo = readFileSync(join(p, '22222222-2222-4222-8222-222222222222.jsonl'), 'utf8');
+    assert.ok(demo.includes('expected 4, received 5') && demo.includes('npm test -- '), 'the fixture holds the error and the command');
+    assert.deepEqual([...new Set(found('"expected 4, received 5"').map((e) => e.kind))], ['result']);
+    assert.ok(found('npm').some((e) => e.kind === 'call'));
+    // a turn written after a search has run is found by the next: nothing has to be indexed first
+    assert.deepEqual(found('zqvgarden'), []);
+    const uuid = 'c0000000-0000-4000-8000-000000000001', prompt = 'what did we say today of the zqvgarden';
+    writeFileSync(path, readFileSync(path, 'utf8') + [{ type: 'user', uuid, parentUuid: null, sessionId: 's', timestamp: '2026-08-02T00:00:00.000Z', promptSource: 'typed', message: { role: 'user', content: prompt } }, { type: 'last-prompt', leafUuid: uuid, sessionId: 's' }].map((r) => JSON.stringify(r) + '\n').join(''));
+    const line = readFileSync(path, 'utf8').split('\n').findIndex((l) => l.includes(uuid)) + 1;
+    assert.deepEqual(found('zqvgarden').map((e) => [e.a, e.kind]), [[`15b86237:L${line}`, 'input']]);
+  } finally { rm(dir); }
+  if (!process.env.LTMS_SEMANTIC) return;
+  const usage = spawnSync(process.execPath, [process.env.LTMS_SEMANTIC, '--help'], { encoding: 'utf8' });
+  assert.equal(usage.status, 0, usage.stderr);
+  assert.match(usage.stdout, /^ {2}ltms-semantic search <query> \[<path>\.\.\.\] .*\[--max N\]$/m);
+  assert.match(usage.stdout.replace(/\s+/g, ' '), /a hit's ta, <prefix>:T<nnn>, is the turn ltms skeleton and ltms search give/);
 });
 
 test('SKILL.md: every field it names in its sections on index, skeleton and search is a field of that command\'s help', () => {

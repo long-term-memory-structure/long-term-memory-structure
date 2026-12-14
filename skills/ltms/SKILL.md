@@ -14,7 +14,8 @@ file and a line, never what they say.
 Run it as `npx -y long-term-memory-structure@0.3 <command>`. Where `ltms --version` prints 0.3.x, `ltms <command>`
 is the same and needs no network. The ltms commands it prints (`next`, and those in its messages) are spelled `ltms`:
 where ltms is not installed, put `npx -y long-term-memory-structure@0.3` in its place. Never `npx ltms`: that name is
-not this package.
+not this package. On Windows, run these commands with the Bash tool where there is one; in PowerShell they run too, with
+`$env:CLAUDE_CODE_SESSION_ID` for `$CLAUDE_CODE_SESSION_ID`.
 
 ## 1. List the sessions
 
@@ -58,7 +59,15 @@ Then, for each file with a hit, a `file` line (`f`, `path`), and one `hit` line 
 line's): in `at`, each record that matched, by its address `a`, its `kind` (input, summary, reply, thinking, call,
 result, system), its key path `field` and the offset `at`. Search reads the subagents' transcripts too (their prefix
 is `agent-`). No hit is not proof of absence: try fewer words, `--substring`, or `--kind all` (which adds the
-harness's own text, skill listings included, and so matches most sessions).
+harness's own text, skill listings included, and so matches most sessions). On Windows, start a query that holds a `/`
+with a space (`' /compact'`): Git Bash can hand it on as a Windows path, in quotes too.
+
+When you do not know the words, and `ltms-semantic` is installed (`command -v ltms-semantic`):
+`ltms-semantic search '<the question, in plain words>' ~/.claude/projects/<project> --max 5` ranks the turns by
+meaning, also when none of your words is in them, and prints the same addresses. It always brings its nearest turns,
+near or not, so read the line before you rely on it. It has read only prompts and replies, and only up to the last
+`ltms-semantic index` (stderr says when that is behind): look for an error message, a command or today's work with
+`ltms search`.
 
 ## 4. Read one address
 
@@ -66,7 +75,7 @@ harness's own text, skill listings included, and so matches most sessions).
 `file` line, holds its `path` (for `skeleton`, the path you gave it). A line can be hundreds of kilobytes, so read its text a window at a time:
 
 ```sh
-node -e 'const[p,l,f=0,n=4000]=process.argv.slice(1),r=JSON.parse(fs.readFileSync(p,"utf8").split("\n")[l-1]),x=b=>typeof b=="string"?b:b?.type=="text"?b.text:b?.type=="thinking"?b.thinking:b?.type=="tool_use"?JSON.stringify(b.input):b?.type=="tool_result"?(typeof b.content=="string"?b.content:Array.isArray(b.content)?b.content.map(x).join("\n"):JSON.stringify(b.content??"")):"",c=r.message?.content,t=c===undefined?JSON.stringify(r):typeof c=="string"?c:c.map(x).join("\n");console.log(`[${r.type}, ${t.length} characters, from ${f}]`);console.log(t.slice(+f,+f+ +n))' <path> 186 0 4000
+node -e 'const[p,l,f=0,n=4000]=process.argv.slice(1),r=JSON.parse(fs.readFileSync(p,`utf8`).split(`\n`)[l-1]),x=b=>typeof b==`string`?b:b?.type==`text`?b.text:b?.type==`thinking`?b.thinking:b?.type==`tool_use`?JSON.stringify(b.input):b?.type==`tool_result`?(typeof b.content==`string`?b.content:Array.isArray(b.content)?b.content.map(x).join(`\n`):JSON.stringify(b.content??``)):``,c=r.message?.content,t=c===undefined?JSON.stringify(r):typeof c==`string`?c:c.map(x).join(`\n`);console.log(`[${r.type}, ${t.length} characters, from ${f}]`);console.log(t.slice(+f,+f+ +n))' <path> 186 0 4000
 ```
 
 It prints the record's type and the length of its text, then 4000 characters of it from 0; give the next window's
