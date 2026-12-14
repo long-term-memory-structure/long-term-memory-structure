@@ -31,17 +31,17 @@ const rm = (d) => rmSync(d, { recursive: true, force: true });
 /** One whole line of a transcript: an invented prompt. */
 const LINE = (text) => JSON.stringify({ type: 'user', uuid: `u-${text}`, parentUuid: null, sessionId: 's', timestamp: '2026-03-01T00:00:00.000Z', message: { role: 'user', content: text } }) + '\n';
 
-/** The preload by which a node says that it runs on Windows, written into `dir`: its address. `patch`: more code for it,
- *  with fs in scope. */
-function preload(dir, patch = '') {
-  const f = join(dir, 'as-windows.mjs');
+/** The preload by which a node says that it runs on Windows (or another system), written into `dir`: its address. `patch`:
+ *  more code for it, with fs in scope. */
+function preload(dir, patch = '', platform = 'win32') {
+  const f = join(dir, `as-${platform}.mjs`);
   writeFileSync(f, ["import fs from 'node:fs';", "import { syncBuiltinESMExports } from 'node:module';",
-    "Object.defineProperty(process, 'platform', { value: 'win32', configurable: true, enumerable: true });", patch, 'syncBuiltinESMExports();', ''].join('\n'));
+    "Object.defineProperty(process, 'platform', { value: '" + platform + "', configurable: true, enumerable: true });", patch, 'syncBuiltinESMExports();', ''].join('\n'));
   return pathToFileURL(f).href;
 }
-/** ltms run as on Windows: on another system by that preload (its paths stay this system's). */
-function asWindows(args, { patch = '', dir, ...opts } = {}) {
-  const r = spawnSync(process.execPath, ['--import', preload(dir, patch), CLI, ...args], { encoding: 'utf8', timeout: 60000, maxBuffer: 1 << 26, ...opts });
+/** ltms run as on Windows (or another system) by that preload; its paths stay this system's. */
+function asWindows(args, { patch = '', dir, platform = 'win32', ...opts } = {}) {
+  const r = spawnSync(process.execPath, ['--import', preload(dir, patch, platform), CLI, ...args], { encoding: 'utf8', timeout: 60000, maxBuffer: 1 << 26, ...opts });
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
 /** A line typed in a PowerShell where ltms is a script, as npm installs it there (its ltms.ps1 hands node $args as they
@@ -439,6 +439,48 @@ test('on Windows a file given twice, in two spellings that differ by case, is re
       const r = asWindows([...c, ...names], { dir, patch });
       assert.deepEqual([r.code, JSON.parse(r.out.split('\n')[0]).files.read], [0, 1], `${c[0]}: ${r.err}`);
     }
+  } finally { rm(dir); }
+});
+
+test('on macOS, whose disks ignore case unless they were made to tell it, a file given in two spellings that differ by case is read once by search and index, and skeleton and stats do not warn that it shares a prefix with itself; two files whose names differ by case alone are two (here by a stubbed realpathSync.native, and by a second name of one file)', () => {
+  const dir = tmp();
+  try {
+    const at = (n) => join(dir, n), mac = (args, patch) => asWindows(args, { dir, platform: 'darwin', patch });
+    for (const n of ['One.jsonl', 'two.jsonl']) writeFileSync(at(n), LINE('zqvword'));
+    // search and index ask the disk for the name: the stub gives it without case, as a disk that ignores case would
+    const ignoring = 'const native = fs.realpathSync.native; fs.realpathSync.native = (p) => native(p).toLowerCase();';
+    for (const n of ['one.jsonl', 'TWO.jsonl']) if (!existsSync(at(n))) writeFileSync(at(n), LINE('zqvword'));   // where the disk tells case apart, files of their own
+    for (const c of [['search', 'zqvword'], ['index']]) {
+      assert.equal(JSON.parse(mac([...c, at('One.jsonl'), at('one.jsonl'), at('two.jsonl'), at('TWO.jsonl')], process.platform === 'linux' ? ignoring : '').out.split('\n')[0]).files.read, 2, c[0]);
+    }
+    // skeleton and stats compare the two paths: one file when it has one device and inode, whatever the names
+    if (process.platform !== 'linux') return;
+    for (const n of ['12345678-a.jsonl', '12345678-b.jsonl']) writeFileSync(at(n), LINE('x'));
+    linkSync(at('12345678-a.jsonl'), at('12345678-A.jsonl'));
+    writeFileSync(at('12345678-B.jsonl'), LINE('x'));
+    for (const c of ['stats', 'skeleton']) {
+      assert.equal(mac([c, at('12345678-a.jsonl'), at('12345678-A.jsonl')]).err, '', c);
+      assert.match(mac([c, at('12345678-b.jsonl'), at('12345678-B.jsonl')]).err, /share the address prefix '12345678'/, c);
+      assert.match(mac([c, at('12345678-a.jsonl'), at('12345678-b.jsonl')]).err, /share the address prefix '12345678'/, c);
+    }
+  } finally { rm(dir); }
+});
+
+/** Why a test of one file under two spellings is skipped: false where the disk ignores case. Tried, not assumed. */
+const TELLS_CASE = (() => {
+  const d = tmp();
+  try { writeFileSync(join(d, 'Case'), 'x'); return !existsSync(join(d, 'cASE')) && 'the disk here tells case apart: the two spellings are two names'; } finally { rm(d); }
+})();
+test('where the disk ignores case, as on Windows and by default on macOS: one file given in two spellings is read once by search and index, as the disk names it, and skeleton and stats read it twice and do not warn', { skip: TELLS_CASE }, () => {
+  const dir = tmp();
+  try {
+    const one = join(dir, 'Session-One.jsonl'), other = join(dir, 'SESSION-ONE.JSONL');
+    writeFileSync(one, LINE('zqvword'));
+    const run = (...args) => spawnSync(process.execPath, [CLI, ...args, one, other], { encoding: 'utf8' });
+    for (const c of [['search', 'zqvword'], ['index']]) assert.equal(JSON.parse(run(...c).stdout.split('\n')[0]).files.read, 1, c[0]);
+    const stats = run('stats');
+    assert.deepEqual([stats.status, stats.stderr, stats.stdout.split('\n').filter(Boolean).length], [0, '', 2]);
+    assert.deepEqual([run('skeleton').status, run('skeleton').stderr], [0, '']);
   } finally { rm(dir); }
 });
 

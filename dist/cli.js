@@ -39,6 +39,8 @@ const ISSUES = 'https://github.com/long-term-memory-structure/long-term-memory-s
 const A_BUG = `a bug in ltms (report it at ${ISSUES}; an issue there is public)`;
 /** Whether ltms runs on Windows: the commands its messages give are then for Git Bash and PowerShell (shell.ts). */
 const WIN = process.platform === 'win32';
+/** Whether it runs on macOS, whose disks ignore case in a name unless they were made to tell it. */
+const MAC = process.platform === 'darwin';
 /** What every help ends with on Windows: what ltms reads itself there (shell.ts's givenPaths), whose the other commands it
  *  names are, and what each shell there does to a command before ltms sees it, or to what ltms prints. */
 const ON_WINDOWS = `
@@ -804,8 +806,24 @@ function stoppedBy(cmd, e, left = 'anything printed before it is incomplete') {
     err(`ltms ${cmd}: stopped with an internal error (${internalError(e)}). This is ${A_BUG}; ${left}.`);
     return 1;
 }
-/** Two paths that name one place (on Windows without case, as the disk reads them). */
-const samePath = (a, b) => (WIN ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b));
+/** Two paths that name one place: on Windows without case, as its disks read them; on macOS too when they lead to one file
+ *  (its device and inode), since a disk there can tell case apart. */
+function samePath(a, b) {
+    const x = resolve(a), y = resolve(b);
+    if (x === y)
+        return true;
+    if (!(WIN || MAC) || x.toLowerCase() !== y.toLowerCase())
+        return false;
+    if (WIN)
+        return true;
+    try {
+        const s = lstatSync(x, { bigint: true }), t = lstatSync(y, { bigint: true });
+        return s.dev === t.dev && s.ino === t.ino;
+    }
+    catch {
+        return false;
+    }
+}
 /** Files that get one address prefix cannot be told apart in one run's output: say so, naming them. */
 function prefixCollisions(cmd, files) {
     const byPrefix = new Map();
@@ -1541,9 +1559,10 @@ function walkPaths(wk, paths, classify = false) {
     const seen = new Set(), files = [];
     for (const f of all) {
         let real;
-        // on Windows the native one, which gives the name as the disk has it: two spellings that differ in case are one file
+        // on Windows and macOS the native one, which gives the name as the disk has it: two spellings that differ in case are
+        // one file there
         try {
-            real = (WIN ? realpathSync.native : realpathSync)(f.path);
+            real = (WIN || MAC ? realpathSync.native : realpathSync)(f.path);
         }
         catch {
             real = resolve(f.path);
