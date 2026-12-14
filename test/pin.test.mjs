@@ -5443,6 +5443,8 @@ test('ltms pin, and ltms index on a relative folder, in a directory that no long
     for (const args of [['a', '--to', 'b'], [t.root, '--to', 'b'], ['a', '--to', t.to], ['--check', 'b'], ['--check', t.to, '--root', 'projects']]) assert.deepEqual(there(['pin', ...args]), [2, said('pin')], args.join(' '));
     assert.deepEqual(there(['pin', t.root, '--to', t.to], { CLAUDE_CONFIG_DIR: 'relative' }), [2, said('pin')], 'a relative configuration directory');
     assert.deepEqual(there(['index', '.']), [2, said('index')]);
+    // a message that gives an example of a pin directory is still given there, with the directory left open
+    assert.match(there(['pin'], { CLAUDE_CONFIG_DIR: 'relative' })[1], /^ltms pin: no paths and no --to: .* e\.g\. ltms pin 'relative\/projects' --to <dir>\n$/);
     for (const [args, env] of [[['pin', t.root, '--to', t.to], {}], [['pin', '--check', t.to], {}], [['pin', '--check', t.to], { CLAUDE_CONFIG_DIR: 'relative' }]]) assert.deepEqual(there(args, env), [0, ''], args.join(' '));
     assert.equal(there(['index', t.root])[0], 0);
   } finally { t.clean(); }

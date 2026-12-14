@@ -2590,10 +2590,16 @@ function pinsName(parent, root) {
     }
 }
 /** A pin directory for an example that this pin can be given, as a command line writes it: one in the home directory; <dir>
- *  when that is itself inside what a pin directory may not be in. */
+ *  when that is itself inside what a pin directory may not be in, and when it cannot be told (no home directory is known,
+ *  or the current directory, which a relative path starts from, no longer exists). */
 function pinsExample(root, paths) {
-    const home = homedir(), name = pinsName(home, root);
-    return [claudeConfigDir().path, root, ...paths].some((d) => isUnder(join(home, name), d)) ? '<dir>' : `~/${name}`;
+    try {
+        const home = homedir(), name = pinsName(home, root);
+        return [claudeConfigDir().path, root, ...paths].some((d) => isUnder(join(home, name), d)) ? '<dir>' : `~/${name}`;
+    }
+    catch {
+        return '<dir>';
+    }
 }
 /** The next command after a refusal, from its reason and the arguments: the paths read (the hook's, under --from-hook), and
  *  the same as they were given. */
