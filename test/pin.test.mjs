@@ -5384,3 +5384,47 @@ test('pin, a file system that has no hard links (a stubbed linkSync: FAT and exF
     } finally { t.clean(); }
   }
 });
+
+test("ltms pin, the pin directory an example gives is one that works: ~/claude-pins, or, when that holds the pins of another configuration directory (or is a file, or holds files that are no pin), the first of ~/claude-pins-2, ~/claude-pins-3 that a pin of this root can go into, one that holds it already included; every refusal's example and the one for no --to; run as printed it pins", { skip: NO_SH }, () => {
+  const t = tree();
+  try {
+    const home = join(t.tmp, 'home'), env = homeEnv(home), examples = (r) => [...r.err.matchAll(/--to (~\/claude-pins(?:-\d+)?|<dir>)/g)].map((m) => m[1]);
+    mkdirSync(home);
+    /** A second and a third configuration directory, each with a project of its own. */
+    const other = (name) => { const config = join(t.tmp, name), p = join(config, 'projects', Q); mkdirSync(p, { recursive: true }); writeFileSync(join(p, `${SB}.jsonl`), L1); return { config, root: join(config, 'projects'), p }; };
+    const in2 = other('second'), in3 = other('third');
+    const pin = (config, ...args) => ltms(t, ['pin', ...args], { env: { ...env, CLAUDE_CONFIG_DIR: config } });
+    const printed = (config, line) => sh(`ltms() { "$PIN_TEST_NODE" "$PIN_TEST_CLI" "$@"; }; ${line}`, { cwd: t.tmp, env: { ...process.env, ...env, CLAUDE_CONFIG_DIR: config, PIN_TEST_NODE: process.execPath, PIN_TEST_CLI: CLI } });
+    const commandOf = (r) => /e\.g\. (ltms pin .*)$/m.exec(r.err)[1];
+    // nothing there yet
+    assert.deepEqual(examples(pin(t.config, t.root)), ['~/claude-pins']);
+    assert.equal(pin(t.config, t.root, '--to', join(home, 'claude-pins')).code, 0);
+    assert.deepEqual(examples(pin(t.config, t.root)), ['~/claude-pins'], 'it holds this root\'s pins');
+    // the second configuration directory, typed as ltms prints it: refused, and the example works
+    for (const [n, d] of [[2, in2], [3, in3]]) {
+      const r = pin(d.config, d.p, '--to', join(home, 'claude-pins'));
+      assert.deepEqual([r.code, examples(r)], [2, [`~/claude-pins-${n}`]], r.err);
+      assert.ok(r.err.endsWith(`so pin them into another directory, e.g. ltms pin ${shQuoted(d.p)} --to ~/claude-pins-${n}\n`), r.err);
+      const ran = printed(d.config, commandOf(r));
+      assert.equal(ran.status, 0, ran.stderr);
+      assert.deepEqual(readdirSync(join(home, `claude-pins-${n}`)).sort(), [Q, 'PINS.log']);
+      // from then on it is the one that holds this root's pins, in each message that gives an example
+      for (const args of [[d.p, '--to', join(home, 'claude-pins')], [d.p], [], [d.p, '--to', join(d.config, 'pins')], [d.p, '--to', join(d.p, 'pins')]]) {
+        const again = pin(d.config, ...args);
+        assert.deepEqual([again.code, examples(again)], [2, [`~/claude-pins-${n}`]], again.err);
+      }
+    }
+    // a file at that name, and a directory of other files
+    rmSync(join(home, 'claude-pins'), { recursive: true });
+    writeFileSync(join(home, 'claude-pins'), 'a file');
+    rmSync(join(home, 'claude-pins-2'), { recursive: true });
+    mkdirSync(join(home, 'claude-pins-2'));
+    writeFileSync(join(home, 'claude-pins-2', 'mine.txt'), 'x');
+    assert.deepEqual(examples(pin(t.config, t.root, '--to', join(home, 'claude-pins'))), ['~/claude-pins-4']);
+    // beside files that are no pin: a name there, under the same rule
+    const held = pin(in3.config, in3.p, '--to', join(home, 'claude-pins-2'));
+    assert.ok(held.err.includes(`e.g. ltms pin ${shQuoted(in3.p)} --to ${shQuoted(join(home, 'claude-pins-2', 'claude-pins'))}; `), held.err);
+    // a home directory inside what a pin directory may not be in: no name there works, and none is given
+    assert.deepEqual(examples(pin(home)), ['<dir>']);
+  } finally { t.clean(); }
+});

@@ -18,6 +18,7 @@
 // writes only into its --to directory. No network, no telemetry.
 import { accessSync, closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { getHeapStatistics } from 'node:v8';
 import { constants as bufferConstants } from 'node:buffer';
@@ -2515,15 +2516,61 @@ catch {
 const inPowerShell = (file, n) => (WIN ? ` (in PowerShell: Get-Content -Encoding UTF8 ${literalPath(file)} -TotalCount ${n}${n === 1 ? '' : ' | Select-Object -Last 1'})` : '');
 /** Who may read a file: its mode and owner; on Windows, which has neither, its access list. */
 const accessTo = (file) => (WIN ? `See who may read it: icacls ${windowsPath(file)}` : `See its mode and owner: ls -l ${q(file)}`);
+/** Whether a pin of `root` into `dir` would be taken: nothing is there, an empty directory, or a pin that records this root
+ *  (or a path that leads to it). */
+function takesPins(dir, root) {
+    try {
+        lstatSync(dir);
+    }
+    catch {
+        return true;
+    }
+    const log = join(dir, 'PINS.log');
+    try {
+        if (!readdirSync(dir).length)
+            return true;
+        const st = lstatSync(log);
+        if (!st.isFile() || st.nlink > 1)
+            return false;
+        const fd = openSync(log, 'r'), head = Buffer.alloc(65536); // its first line names the root: the log can be long
+        let first;
+        try {
+            first = head.toString('utf8', 0, readSync(fd, head, 0, head.length, 0)).split('\n')[0];
+        }
+        finally {
+            closeSync(fd);
+        }
+        const line = JSON.parse(first);
+        return isRecord(line) && line.how === 'root' && typeof line.root === 'string' && isUnder(line.root, root) && isUnder(root, line.root);
+    }
+    catch {
+        return false;
+    }
+}
+/** The name of a pin directory in `parent`, for an example, that a pin of `root` would be taken by: claude-pins, or, when
+ *  what is there would be refused (the pins of another root, say), the first of claude-pins-2, claude-pins-3 and so on. */
+function pinsName(parent, root) {
+    for (let n = 1;; n++) {
+        const name = n === 1 ? 'claude-pins' : `claude-pins-${n}`;
+        if (takesPins(join(parent, name), root))
+            return name;
+    }
+}
+/** A pin directory for an example that this pin can be given, as a command line writes it: one in the home directory; <dir>
+ *  when that is itself inside what a pin directory may not be in. */
+function pinsExample(root, paths) {
+    const home = homedir(), name = pinsName(home, root);
+    return [claudeConfigDir().path, root, ...paths].some((d) => isUnder(join(home, name), d)) ? '<dir>' : `~/${name}`;
+}
 /** The next command after a refusal, from its reason and the arguments: the paths read (the hook's, under --from-hook), and
  *  the same as they were given. */
 function pinNext(r, a, paths, asGiven, root) {
     const given = asGiven.map(q).join(' ');
-    const elsewhere = `Choose a directory outside it, e.g. ltms pin ${given} --to ~/claude-pins`;
+    const another = () => pinsExample(root, paths);
     switch (r.reason) {
-        case 'to-inside-config': return elsewhere;
+        case 'to-inside-config': return `Choose a directory outside it, e.g. ltms pin ${given} --to ${another()}`;
         case 'to-inside-path':
-        case 'to-inside-root': return `Choose a pin directory outside the paths given and outside the root, e.g. ltms pin ${given} --to ~/claude-pins`;
+        case 'to-inside-root': return `Choose a pin directory outside the paths given and outside the root, e.g. ltms pin ${given} --to ${another()}`;
         case 'path-inside-to': return `A pin is not pinned again: give paths under the root ${q(root)}. To check this pin: ltms pin --check ${q(a.to)}`;
         case 'path-outside-root': {
             // a project directory under the root that is a symbolic link leads outside it: pin goes by where a path leads
@@ -2534,14 +2581,14 @@ function pinNext(r, a, paths, asGiven, root) {
             }
             return `Give paths under ${q(root)}, or name the root they are under: ltms pin ${given} --to ${q(a.to)} --root <dir>`;
         }
-        case 'to-not-a-directory': return `Give a directory, new or a pin, e.g. ltms pin ${given} --to ~/claude-pins`;
+        case 'to-not-a-directory': return `Give a directory, new or a pin, e.g. ltms pin ${given} --to ${another()}`;
         case 'root-differs': {
             const rec = r.recordedRoot; // as the library read it: the log is not read again here
             if (rec === undefined)
                 return 'Give the root it records with --root, or pin into another directory (--to).';
             // paths outside the root it records would be refused with that root too: only another directory takes them
             if (!paths.every((p) => isUnder(p, rec)))
-                return `The paths given are not under the root it records, so pin them into another directory, e.g. ltms pin ${given} --to ~/claude-pins${a.root === undefined ? '' : ` --root ${q(a.root)}`}`;
+                return `The paths given are not under the root it records, so pin them into another directory, e.g. ltms pin ${given} --to ${another()}${a.root === undefined ? '' : ` --root ${q(a.root)}`}`;
             return `Pin with the root it records: ltms pin ${given} --to ${q(a.to)} --root ${q(rec)}; or pin into another directory (--to).`;
         }
         case 'log-unreadable': {
@@ -2562,7 +2609,7 @@ function pinNext(r, a, paths, asGiven, root) {
                     : kind === 'unreadable' ? `${accessTo(log)}; ${elsewhereToo}`
                         : `See what it is: ls -l ${q(log)}; ${elsewhereToo}`;
         }
-        case 'to-holds-files': return `Pin into a directory of its own, e.g. ltms pin ${given} --to ${q(pathIn(a.to, 'claude-pins'))}; what it holds now: ls -A ${q(a.to)}${WIN ? ` (in PowerShell: ls -Force ${literalPath(a.to)})` : ''}`;
+        case 'to-holds-files': return `Pin into a directory of its own, e.g. ltms pin ${given} --to ${q(pathIn(a.to, pinsName(a.to, root)))}; what it holds now: ls -A ${q(a.to)}${WIN ? ` (in PowerShell: ls -Force ${literalPath(a.to)})` : ''}`;
         case 'not-a-pin': {
             // a PINS.log that is there is looked at with ls, which reads nothing through it: one that is not a regular file (a
             // link, a FIFO, a directory) for what it is, a regular file the check could not read for its mode and owner. The
@@ -2764,7 +2811,7 @@ async function pinMain(argv) {
     }
     if (a.to === undefined) {
         const what = a.fromHook ? '--from-hook' : a.given.length ? a.given.map(q).join(' ') : q(root);
-        err(`ltms pin: ${a.paths.length || a.fromHook ? 'no --to' : 'no paths and no --to'}: name the directory to write the copies into, outside Claude Code's config directory ${q(config)}, e.g. ltms pin ${what} --to ~/claude-pins`);
+        err(`ltms pin: ${a.paths.length || a.fromHook ? 'no --to' : 'no paths and no --to'}: name the directory to write the copies into, outside Claude Code's config directory ${q(config)}, e.g. ltms pin ${what} --to ${pinsExample(root, a.paths)}`);
         return 2;
     }
     let paths = a.paths, asGiven = a.given;
