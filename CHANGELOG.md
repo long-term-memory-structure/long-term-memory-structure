@@ -2,8 +2,8 @@
 
 ## Not released yet
 
-Windows and macOS. The tests run at GitHub on Linux, macOS and Windows (Node 20 and 24) at every push; until now they had run on Linux only. What ltms prints on Linux
-is what it printed, and on macOS too, but for the first entry below.
+Windows and macOS. The tests run at GitHub on Linux, macOS and Windows (Node 20 and 24) at every push to `main` and every pull request, each system skipping the tests of what it
+does not have; until now they had run on Linux only. What ltms prints on Linux and macOS is what it printed, but for what the entries say that do not begin with Windows.
 
 - macOS: a reader that stops early is known by the other name macOS can give it. When ltms's output went straight to a program (a socket, not a shell's pipe) that closed it,
   `search`, `index`, `skeleton` and `stats` ended at times with "cannot write the output (ENOTCONN)" and exit 1 (44 of 9,600 runs measured at GitHub's macOS machines; none of 9,600 now). They end quietly, as for
@@ -11,18 +11,48 @@ is what it printed, and on macOS too, but for the first entry below.
 - `ltms pin`, every system: a file rewritten in place while a pin reads it is noticed also when both writes bear one time. A file system stamps a change by a clock that ticks
   (on Windows two writes a millisecond apart often bear one time), and a copy torn between two versions written inside one tick could be kept. A file changed less than 0.1 s before its read begins is now read again
   and compared.
+- macOS and Windows: a file given twice, in two spellings that differ by case, is read once by `ltms search` and `ltms index`; `skeleton` and `stats` read it for each spelling, as they read any file
+  given twice, and no longer warn that it shares an address prefix with itself.
+- `ltms shapes`: a file or a directory is told from another by its whole number (its inode; NTFS gives 64 bits). Past 2^53 two of them could be equal as JavaScript numbers, and one of the two files,
+  or a whole folder, was left out of the report and not named. That is Windows, and any system on a mount that gives such numbers (a Windows disk under WSL, `/mnt/c`; an SMB share of a Windows
+  server): a report made there by 0.3.0 or 0.3.1 can lack files. `ltms records` compares whole numbers too when it says that its file was replaced while it was read; it could miss that there.
+- `ltms pin`: the pin directory that a message gives as an example is one this pin can go into. In a second configuration directory, with the first one's pins in `~/claude-pins`, the command ltms
+  printed was refused, and the refusal's example was the same command. The example is now the first of `~/claude-pins`, `~/claude-pins-2`, `~/claude-pins-3` and so on that is not there yet, is
+  empty, or holds this root's pins already.
+- `ltms pin` into a directory on a file system that has no hard links (FAT, exFAT): stderr says that pin needs them, and where to pin. The failure at the lock named only its code, `EPERM` (on
+  Windows `EISDIR`, "is a directory").
+- `ltms pin --help`: a lock whose pid another process has now counts as running, as the README says; the help said that such a lock is taken over, which it never was.
+- `ltms pin` with a relative path, and `ltms index` on a relative folder, in a directory that has been removed: they say that the current directory no longer exists, and what to do (exit 2). They
+  called it a bug in ltms.
+- `ltms skeleton` and `ltms stats`: an internal error outside any one file is reported as the other commands report theirs, by its kind and its place, with where to report it. Node printed it, with
+  its message and its stack (a Known limit of 0.3.1). And an error raised in `sieve-cache.js` is named there, not at the line of `cli.js` that called it.
+- `ltms --help`: what `search --cache` keeps under `~/.cache/ltms` is named where the help says what ltms writes; it named `pin` alone.
 - The skill says where the copies made by `ltms pin` stand, and that `index`, `search` and `skeleton` read them there. It named only the folder whose files Claude Code deletes.
+- The skill says how to ask the companion that finds by meaning, `ltms-semantic`, where it is installed, for when the words are not known, and what to look for with `ltms search` all the same.
+- The skill on Windows: its command that reads one address holds no double quotes, which Windows PowerShell 5.1 takes out of it, so it runs there too; and the skill says what differs there: the Bash tool
+  where there is one, the session's id in PowerShell, a query that holds a `/`.
 - Windows, every command a message gives: a path is written as one quoted word, `'C:\Users\me\...'`, which Git Bash and PowerShell read alike; it was written for POSIX shells
-  (`'C:'\\'Users'...`), which PowerShell does not read. Where Windows has no such command (`ls -l`, `find -samefile`, `head` or `sed` in PowerShell), the message gives Windows' own
-  (`icacls`, `fsutil hardlink list`, `Get-Content`).
-- Windows, `ltms shapes`: a file is told from another by its whole number (64 bits on NTFS). As JavaScript numbers two of them could be equal, and one of the two files was left out
-  of the report without a word.
-- Windows: a `~` that starts a path, and a `*` or `?` in its last part, are read by ltms itself where the shell hands them on (cmd.exe, PowerShell). `--to ~/claude-pins` made a directory
-  named `~`.
-- Windows, `ltms pin`: a copy is not made read-only because its source is: Windows refuses a rename over a read-only file, so a file that grew could not be pinned again. A pin
-  that is stopped because its console window closes ends without an error of its own. A log that may not be read is told by opening it.
+  (`'C:'\\'Users'...`), which PowerShell does not read. (A path that holds a `'` stands between double quotes; one that also holds something the two shells read differently there, such as a `$`, a `!`, a
+  backtick or the `\\` that starts a network path, is written for Git Bash alone.) Where a command is not there on Windows, or does not show there what it shows elsewhere, the message gives Windows' own:
+  `icacls` for who may read a file, `fsutil hardlink list` for a file's other names, `Get-Content` beside `head` and `sed`, and, for a file too large to read, `node --max-old-space-size=<MB>` in place of
+  `NODE_OPTIONS=`. cmd.exe reads no single quotes: the commands are not for it, and the help says so.
+- Windows, a `ltms search` that a message gives: several kinds are given as `--kind input --kind reply`, since PowerShell reads a comma as a list of its own (`--kind input,reply` typed there is read
+  too; it was refused); and a query that holds a `/` starts with a space, since Git Bash can hand `'/compact'` on as a path of its own, and the search then found nothing.
+- Windows: a `~` that starts a path, and a `*` or `?` in its last part, are read by ltms itself where the shell hands them on (cmd.exe, PowerShell), and a command that a message gives has them as they
+  were typed; a path so typed before the query is known as one. `--to ~/claude-pins` made a directory named `~` in the current one; a pin that 0.3.1 made so is now given, from there, as
+  `.\~\claude-pins`. A drive alone (`C:`) is its current directory; its files were looked for in its root.
+- Windows: the commands for this directory's project folder, and the line that installs the skill, write your home directory out. In Git Bash `~` can be another directory (a network drive) than the one
+  where ltms and Claude Code look.
+- Windows: on an unknown option, the message says to write a path that starts with `-` as `./-<name>`. It said to put `--` before it, which PowerShell keeps for itself.
+- Windows, `ltms pin`: the copy of a read-only file is not read-only. Windows refuses a rename over a read-only file, so once such a source had grown it could not be pinned again; a copy that an
+  earlier ltms left read-only is made writable when it must be written. A pin stopped by the closing of its console window ends quietly; it reported an internal error and called it a bug in ltms. When
+  you may not read `PINS.log`, the message gives the command that shows who may; it gave the one that prints the log's first line.
+- Windows: a reader that stops early is known by `EOF` too, the other name Windows can give it: `search`, `index`, `skeleton` and `stats` end quietly, as for `EPIPE`, and `records` and `shapes` say "the
+  reader stopped before the end".
 - Windows, `ltms skill`: the line that installs the skill is given for PowerShell too.
-- Windows: a file given twice, in two spellings that differ by case, is read once.
+- Windows, `--help`: every help ends with what differs there, and `ltms pin --help` says who can read the copies, and what stops a pin.
+- Library: with the platform `win32`, the messages and notices of `pinPaths` and `checkPin` give the commands above, no copy is made read-only, and a SIGHUP ends the process as a SIGTERM
+  (docs/library.md, `PinOptions`).
 
 ## 0.3.1 (2026-11-16)
 
